@@ -1,0 +1,32 @@
+# .tools 与构建产物
+.tools/
+dev-certs/
+*.exe
+*.test
+*.out
+coverage.*
+
+# 前端
+node_modules/
+dist/
+client/frontend/dist/
+client/build/bin/
+
+# 运行期数据
+*.crybak
+*.db
+*.db-wal
+*.db-shm
+vaults/
+
+# 智能体临时产物
+.dailyflow/
+
+# 团队隔离工作区（git worktree），避免被主工作区误提交
+.worktrees/
+
+# 编辑器与系统杂物
+.idea/
+*.log
+.DS_Store
+Thumbs.db

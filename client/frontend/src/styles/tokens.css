@@ -1,0 +1,115 @@
+/*
+ * 设计 Token —— 单一来源：docs/06-ui.md §4
+ * 不引 Tailwind：全部用原生 CSS 变量 + 语义变量落地（契约 §6.5 裁决）。
+ * 命名保持文档写法可追溯：--bg-base ↔ bg/base。
+ */
+
+:root,
+:root[data-theme='dark'] {
+  /* 4.1 色板（暗色，默认） */
+  --bg-base: #0a0c10;
+  --bg-panel: #12161d;
+  --bg-elevated: #171c25;
+  --bg-own: #1b2a44;
+  --border-subtle: rgba(255, 255, 255, 0.06);
+  --border-strong: rgba(255, 255, 255, 0.12);
+  --text-primary: #e6eaf2;
+  --text-secondary: #8b94a7;
+  --text-muted: #7c8698;
+  --accent: #4f8cff;
+  --success: #34d399;
+  --warning: #fbbf24;
+  --danger: #f87171;
+  --focus: #7aa7ff;
+
+  /* 交互派生量 */
+  --hover: rgba(255, 255, 255, 0.06);
+  --active: rgba(255, 255, 255, 0.1);
+  --accent-soft: rgba(79, 140, 255, 0.14);
+  --danger-soft: rgba(248, 113, 113, 0.12);
+  --overlay: rgba(4, 6, 10, 0.62);
+  --shadow-panel: 0 12px 32px rgba(0, 0, 0, 0.45);
+
+  color-scheme: dark;
+}
+
+/* 亮色主题随系统切换，Token 同名替换（docs/06 §4.1） */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme='dark']) {
+    --bg-base: #f7f8fa;
+    --bg-panel: #ffffff;
+    --bg-elevated: #ffffff;
+    --bg-own: #dce8ff;
+    --border-subtle: rgba(0, 0, 0, 0.08);
+    --border-strong: rgba(0, 0, 0, 0.16);
+    --text-primary: #14181f;
+    --text-secondary: #4a5468;
+    --text-muted: #5a6478;
+    --accent: #2f6fde;
+    --success: #0f7a55;
+    --warning: #8a5a00;
+    --danger: #c0362c;
+    --focus: #2f6fde;
+
+    --hover: rgba(0, 0, 0, 0.05);
+    --active: rgba(0, 0, 0, 0.08);
+    --accent-soft: rgba(47, 111, 222, 0.12);
+    --danger-soft: rgba(192, 54, 44, 0.1);
+    --overlay: rgba(20, 24, 31, 0.38);
+    --shadow-panel: 0 12px 32px rgba(20, 24, 31, 0.16);
+
+    color-scheme: light;
+  }
+}
+
+:root {
+  /* 4.2 字体与排版 */
+  --font-ui: Inter, 'Microsoft YaHei UI', 'PingFang SC', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
+
+  --fs-body: 14px;
+  --fs-compact: 13px; /* 中文次级信息下限 13px */
+  --fs-title: 15px;
+  --fs-badge: 12px;
+  --lh-body: 1.55;
+
+  /* 4.3 尺寸 */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  --radius-control: 8px;
+  --radius-card: 10px;
+  --radius-bubble: 12px;
+  --radius-window: 12px;
+
+  --icon-size: 20px;
+  --icon-stroke: 1.75;
+  --icon-btn: 32px;
+  --row-height: 64px;
+  --input-height: 40px;
+  --bubble-max: min(640px, 68%);
+
+  /* 布局尺寸（docs/06 §2/§3） */
+  --titlebar-height: 40px;
+  --rail-width: 64px;
+  --channel-list-width: 280px;
+  --member-panel-width: 260px;
+  --rail-narrow-width: 48px;
+
+  /* 11. 动效 */
+  --dur-fast: 150ms;
+  --dur-list: 120ms;
+  --dur-shake: 200ms;
+  --toast-ttl: 2000ms;
+  --ease-out: cubic-bezier(0, 0, 0.2, 1);
+  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* 层级 */
+  --z-panel: 10;
+  --z-overlay: 40;
+  --z-toast: 60;
+}
