@@ -56,6 +56,9 @@ func (b Bitmap) Complete(chunks uint32) bool {
 	if chunks == 0 {
 		return true
 	}
+	if len(b) < int((chunks+7)/8) {
+		return false
+	}
 	full := int(chunks >> 3)
 	for i := 0; i < full; i++ {
 		if b[i] != 0xff {

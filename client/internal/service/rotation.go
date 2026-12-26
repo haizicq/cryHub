@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"cryhub/client/internal/security"
 	"cryhub/client/internal/store"
@@ -19,6 +20,8 @@ const (
 	metaOwnerFPPrefix       = "owner_fp:"
 	metaRotateEpochPrefix   = "rotate_epoch:"
 	metaRotatePendingPrefix = "rotate_pending:"
+	// metaJoinKey 保存首建信道的原始 keyID（中继上的 verifier_seed 不随轮换变化）。
+	metaJoinKeyPrefix = "join_key:"
 )
 
 // pendingRotation 是尚未分发给全部成员的轮换记录。
@@ -34,6 +37,7 @@ func metaOwner(channelID string) string         { return metaOwnerPrefix + chann
 func metaOwnerFP(channelID string) string       { return metaOwnerFPPrefix + channelID }
 func metaRotateEpoch(channelID string) string   { return metaRotateEpochPrefix + channelID }
 func metaRotatePending(channelID string) string { return metaRotatePendingPrefix + channelID }
+func metaJoinKey(channelID string) string       { return metaJoinKeyPrefix + channelID }
 
 // rotateChannelKey 是手动/强制轮换的唯一实现：
 //   - 新密钥落 channel_keys（旧版本保留，只标 retired，历史消息仍可解）；
@@ -105,13 +109,25 @@ func (c *Core) rotateChannelKey(channelID string, reason security.RotationReason
 	c.mu.Lock()
 	sess := c.sessions[channelID]
 	delete(c.sessions, channelID)
+	delete(c.joined, channelID)
+	delete(c.rosterSynced, channelID)
 	c.mu.Unlock()
+	// 密钥版本变化：旧 SAS 核对记录失效并 emit 新状态。
+	c.invalidateSAS(channelID, false)
 	delivered := 0
 	if sess != nil {
 		if n, err := c.distributePendingRotation(channelID, sess); err == nil {
 			delivered = n
 		}
-		_ = sess.Close()
+		// 先让旧会话把 ROTATE 帧刷出再关闭，避免立即断连丢失轮换帧。
+		go func(s Session) {
+			time.Sleep(200 * time.Millisecond)
+			_ = s.Close()
+		}(sess)
+	}
+	c.dropTransferManager(channelID)
+	if sess != nil {
+		c.redialAfterRotation(channelID)
 	}
 
 	c.bus.Emit(EventKeyRotated, map[string]any{
@@ -332,9 +348,19 @@ func (c *Core) handleRotation(channelID, senderID string, outerKeyID uint32, bod
 	c.mu.Lock()
 	sess := c.sessions[channelID]
 	delete(c.sessions, channelID)
+	delete(c.joined, channelID)
+	delete(c.rosterSynced, channelID)
 	c.mu.Unlock()
+	c.invalidateSAS(channelID, false)
 	if sess != nil {
-		_ = sess.Close()
+		go func(s Session) {
+			time.Sleep(200 * time.Millisecond)
+			_ = s.Close()
+		}(sess)
+	}
+	c.dropTransferManager(channelID)
+	if sess != nil {
+		c.redialAfterRotation(channelID)
 	}
 
 	c.bus.Emit(EventKeyRotated, map[string]any{
@@ -346,6 +372,19 @@ func (c *Core) handleRotation(channelID, senderID string, outerKeyID uint32, bod
 	dto := c.channelDTO(st, *ch)
 	c.bus.Emit(EventChannelUpdate, dto)
 	_ = outerKeyID
+}
+
+// redialAfterRotation 在轮换后异步用新钥重建会话，保证双方旋转后仍能继续接收消息。
+func (c *Core) redialAfterRotation(channelID string) {
+	go func() {
+		c.mu.Lock()
+		unlocked := c.state == StateUnlocked
+		c.mu.Unlock()
+		if !unlocked {
+			return
+		}
+		_, _ = c.dialChannel(channelID)
+	}()
 }
 
 func (c *Core) reportRotationConflict(channelID, message string) {

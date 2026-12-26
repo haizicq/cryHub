@@ -46,6 +46,7 @@ func TestOutboxRetriesThenSucceeds(t *testing.T) {
 	env := newTestEnvWith(t, func(o *Options) {
 		o.MaxOutboxAttempts = 5
 		o.OutboxInterval = 10 * time.Millisecond
+		o.OutboxMinRetry = 10 * time.Millisecond
 	})
 	ch, _, messages := setupChannel(t, env)
 	env.dialer.setError(errors.New("relay down"))

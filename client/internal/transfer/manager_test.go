@@ -149,13 +149,13 @@ func randBytes(t *testing.T, n int) []byte {
 }
 
 type pair struct {
-	a, b   *Manager
-	bus    *bus
-	keyID  uint32
-	dirA   string
-	dirB   string
-	dirsA  string
-	dirsB  string
+	a, b  *Manager
+	bus   *bus
+	keyID uint32
+	dirA  string
+	dirB  string
+	dirsA string
+	dirsB string
 }
 
 func newPair(t *testing.T) *pair {
@@ -194,6 +194,12 @@ func newPair(t *testing.T) *pair {
 		ChannelID: "0123456789ABCDEF", ChannelPK: 1, Store: stA, Transport: ta,
 		FilesDir: filesA, BlobKey: blobKey, ChannelKey: channelKey, KeyID: keyID,
 	}
+	chatPriv, chatPub, err := crypto.GenerateChatRSAKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgA.ChatPrivateKeyPEM = chatPriv
+	cfgA.ChatPublicKeyPEM = chatPub
 	cfgB := cfgA
 	cfgB.Store = stB
 	cfgB.Transport = tb
@@ -375,6 +381,7 @@ func rebuildReceiver(t *testing.T, p *pair) *Manager {
 		Store: p.b.cfg.Store, Transport: p.b.cfg.Transport,
 		FilesDir: p.b.cfg.FilesDir, BlobKey: p.b.cfg.BlobKey,
 		ChannelKey: p.b.cfg.ChannelKey, KeyID: p.b.cfg.KeyID,
+		ChatPrivateKeyPEM: p.b.cfg.ChatPrivateKeyPEM, ChatPublicKeyPEM: p.b.cfg.ChatPublicKeyPEM,
 	}
 	m, err := New(cfg)
 	if err != nil {

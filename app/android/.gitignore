@@ -1,0 +1,7 @@
+# Gradle / 构建产物
+.gradle/
+local.properties
+build/
+app/build/
+# 由 scripts/build-apk.mjs 从 dist/build/h5 同步生成
+app/src/main/assets/www/

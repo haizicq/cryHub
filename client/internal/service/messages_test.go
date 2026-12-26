@@ -1,9 +1,12 @@
 package service
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 	"time"
+
+	"cryhub/shared/crypto"
 )
 
 func setupChannel(t *testing.T, env *testEnv) (Channel, *Channels, *Messages) {
@@ -14,6 +17,7 @@ func setupChannel(t *testing.T, env *testEnv) (Channel, *Channels, *Messages) {
 	if err != nil {
 		t.Fatalf("create channel: %v", err)
 	}
+	markTestPeerOnline(env, ch.ID)
 	return ch, channels, NewMessages(env.core)
 }
 
@@ -21,17 +25,17 @@ func TestSendEnqueuesAndDelivers(t *testing.T) {
 	env := newTestEnv(t)
 	ch, _, messages := setupChannel(t, env)
 
-	msg, err := messages.Send(ch.ID, "hello 时迹", nil)
+	msg, err := messages.Send(ch.ID, "hello 归墟", nil)
 	if err != nil {
 		t.Fatalf("send: %v", err)
 	}
-	if msg.State != MessageStateSending || msg.Mine != true || msg.Text == nil || *msg.Text != "hello 时迹" {
+	if msg.State != MessageStateSending || msg.Mine != true || msg.Text == nil || *msg.Text != "hello 归墟" {
 		t.Fatalf("unexpected dto: %+v", msg)
 	}
 	if msg.ChannelID != ch.ID || msg.SenderID != env.core.selfMemberID() {
 		t.Fatalf("dto ids: %+v", msg)
 	}
-	if keys := strings.Join(dtoKeys(t, msg), ","); keys != "channelId,file,id,kind,mine,recalled,replyTo,senderId,senderName,state,text,ts" {
+	if keys := strings.Join(dtoKeys(t, msg), ","); keys != "burnAt,burnState,channelId,file,id,kind,localTs,mine,recalled,replyTo,senderId,senderName,state,targetId,text,ts,ttlSec" {
 		t.Fatalf("message dto keys drifted: %s", keys)
 	}
 
@@ -47,7 +51,7 @@ func TestSendEnqueuesAndDelivers(t *testing.T) {
 	if frame.Kind != 1 || len(frame.MsgID) != 16 || frame.KeyID != env.core.mustKeyID(ch.ID) {
 		t.Fatalf("frame = %+v", frame)
 	}
-	if len(frame.CT) <= len("hello 时迹") {
+	if len(frame.CT) <= len("hello 归墟") {
 		t.Fatalf("ciphertext too short: %d", len(frame.CT))
 	}
 	if strings.Contains(string(frame.CT), "hello") {
@@ -61,6 +65,38 @@ func TestSendEnqueuesAndDelivers(t *testing.T) {
 
 	if !env.hasEvent(EventMessageNew) || !env.hasEvent(EventMessageState) {
 		t.Fatalf("events = %v", env.eventNames())
+	}
+}
+
+func TestSendStoresChatBodyEncryptedByChannelRSA(t *testing.T) {
+	env := newTestEnv(t)
+	ch, _, messages := setupChannel(t, env)
+	text := "信道独立 RSA 加密聊天正文"
+	if _, err := messages.Send(ch.ID, text, nil); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	st := env.store(t)
+	pk, err := st.GetChannel(ch.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := st.ListMessages(pk.PK, 5)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("messages = %+v err=%v", list, err)
+	}
+	if !crypto.IsChatEnvelope(list[0].Body) {
+		t.Fatalf("stored chat body should be channel RSA envelope, got %q", list[0].Body)
+	}
+	if bytes.Contains(list[0].Body, []byte(text)) {
+		t.Fatal("stored chat body must not contain plaintext")
+	}
+	plain, err := env.core.decryptChatBody(st, ch.ID, list[0].Body)
+	if err != nil || string(plain) != text {
+		t.Fatalf("decrypt chat body = %q err=%v", plain, err)
+	}
+	page, err := messages.History(ch.ID, nil, 10)
+	if err != nil || len(page.Items) != 1 || page.Items[0].Text == nil || *page.Items[0].Text != text {
+		t.Fatalf("history should decrypt with channel public key: %+v err=%v", page, err)
 	}
 }
 
@@ -191,6 +227,13 @@ func TestMessagesRequireUnlock(t *testing.T) {
 	if err != nil || len(page.Items) != 0 {
 		t.Fatalf("history while locked: %v %+v", err, page)
 	}
+}
+
+// markTestPeerOnline 在测试中注入一个在线对端，用于绕过“无人在线不可发送”门禁。
+func markTestPeerOnline(env *testEnv, channelID string) {
+	env.core.mu.Lock()
+	env.core.presence[channelID] = map[string]string{"0000000000000001": MemberOnline}
+	env.core.mu.Unlock()
 }
 
 // mustKeyID 是测试辅助：读取 store 中信道当前 key_id（不经 DTO）。

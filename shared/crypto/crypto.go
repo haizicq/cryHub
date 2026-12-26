@@ -25,6 +25,7 @@ const (
 	DomainJoinVerifier = "cryhub/v1/join-verifier"
 	DomainKeyID        = "cryhub/v1/key-id"
 	DomainMsg          = "cryhub/v1/msg/"
+	DomainDM           = "cryhub/v1/dm"
 	DomainFile         = "cryhub/v1/file/"
 	DomainJoin         = "cryhub/v1/join"
 	DomainHello        = "cryhub/v1/hello"
@@ -41,6 +42,8 @@ var (
 	ErrDecrypt      = errors.New("crypto: decrypt failed")
 	ErrInvalidKey   = errors.New("crypto: invalid key length")
 	ErrInvalidInput = errors.New("crypto: invalid input")
+	// ErrInvalidMember 表示 SAS 成员 ID/公钥长度、绑定关系或重复成员非法。
+	ErrInvalidMember = errors.New("crypto: invalid member key")
 )
 
 // ArgonParams 是 Vault 头中记录的 KDF 参数。

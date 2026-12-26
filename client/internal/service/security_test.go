@@ -63,6 +63,43 @@ func (e *testEnv) addMember(t *testing.T, channelID string, ident *crypto.Identi
 	return id
 }
 
+// converge 模拟本会话期已握手并应用一份完整 roster 快照（含全体本地成员且在线）。
+func (e *testEnv) converge(t *testing.T, channelID string) {
+	t.Helper()
+	st := e.store(t)
+	ch, err := st.GetChannel(channelID)
+	if err != nil {
+		t.Fatalf("get channel: %v", err)
+	}
+	list, err := st.ListMembers(ch.PK)
+	if err != nil {
+		t.Fatalf("list members: %v", err)
+	}
+	roster := make([]RosterMember, 0, len(list))
+	for _, m := range list {
+		if len(m.PubEd) != 32 || len(m.MemberID) != 16 {
+			continue
+		}
+		x := append([]byte(nil), m.PubX...)
+		if len(x) != 32 {
+			x = make([]byte, 32)
+		}
+		roster = append(roster, RosterMember{
+			MemberID:   mustHex(m.MemberID),
+			Ed25519Pub: append([]byte(nil), m.PubEd...),
+			X25519Pub:  x,
+			Status:     1,
+		})
+	}
+	e.dialer.mu.Lock()
+	e.dialer.roster = roster
+	e.dialer.mu.Unlock()
+	e.core.dropSession(channelID)
+	if _, err := e.core.dialChannel(channelID); err != nil {
+		t.Fatalf("converge dial: %v", err)
+	}
+}
+
 func (e *testEnv) lastSession(t *testing.T) *fakeSession {
 	t.Helper()
 	e.dialer.mu.Lock()
@@ -319,11 +356,24 @@ func TestSASConsistentMismatchAlertAndRosterInvalidation(t *testing.T) {
 	bob := newTestIdentity(t)
 	bobID := env.addMember(t, ch.ID, bob)
 
+	// 未握手/未应用 roster 前：state=waiting，code 为空，核对被拒绝。
+	waiting, err := channels.SAS(ch.ID)
+	if err != nil {
+		t.Fatalf("sas waiting: %v", err)
+	}
+	if waiting.State != string(security.SASWaiting) || waiting.Code != "" || waiting.Ready || waiting.VerifiedAt != nil {
+		t.Fatalf("initial sas should be waiting: %+v", waiting)
+	}
+	if _, err := channels.VerifySAS(ch.ID, "1234-5678-9012-3456-7890-1234"); err == nil || AsAppError(err).Code != CodeSASNotReady {
+		t.Fatalf("verify before converged err = %v", err)
+	}
+
+	env.converge(t, ch.ID)
 	first, err := channels.SAS(ch.ID)
 	if err != nil {
 		t.Fatalf("sas: %v", err)
 	}
-	if first.State != string(security.SASUnverified) || first.MemberCount != 2 || strings.Count(first.Code, "-") != 5 {
+	if first.State != string(security.SASUnverified) || first.MemberCount != 2 || strings.Count(first.Code, "-") != 5 || !first.Ready {
 		t.Fatalf("initial sas = %+v", first)
 	}
 	again, _ := channels.SAS(ch.ID)
@@ -482,6 +532,8 @@ func TestSASConsistentAcrossTwoClients(t *testing.T) {
 	// 两端 roster 一致：A=[alice,bob]，B=[bob,alice]。
 	envA.addMember(t, chA.ID, bob)
 	envB.addMember(t, chB.ID, alice)
+	envA.converge(t, chA.ID)
+	envB.converge(t, chB.ID)
 
 	sasA, err := NewChannels(envA.core).SAS(chA.ID)
 	if err != nil {

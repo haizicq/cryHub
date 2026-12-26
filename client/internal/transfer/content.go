@@ -15,7 +15,9 @@ type Content struct {
 	Name   string
 	Size   int64
 	BLAKE3 [32]byte
-	src    source
+	// Thumbnail 是可选图片缩略图（JPEG），随 OFFER 快速下发。
+	Thumbnail []byte
+	src       source
 }
 
 type source interface {

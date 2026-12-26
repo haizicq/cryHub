@@ -14,7 +14,12 @@ body,
 }
 
 body {
-  background: var(--bg-base);
+  background:
+    radial-gradient(900px 600px at 8% -8%, var(--ambient-a), transparent 62%),
+    radial-gradient(800px 520px at 100% 4%, var(--ambient-b), transparent 58%),
+    radial-gradient(700px 500px at 55% 110%, var(--ambient-c), transparent 62%),
+    var(--bg-base);
+  background-attachment: fixed;
   color: var(--text-primary);
   font-family: var(--font-ui);
   font-size: var(--fs-body);
@@ -41,7 +46,14 @@ input,
 textarea {
   background: none;
   border: 0;
-  outline: 0;
+}
+
+/* 输入控件同样遵循全局 :focus-visible 焦点环（docs/06 §12，不隐藏焦点） */
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
 }
 
 ul,
@@ -83,8 +95,15 @@ p {
 }
 
 *::-webkit-scrollbar-thumb {
+  background: var(--scroll-thumb);
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
   background: var(--border-strong);
-  border-radius: 4px;
+  background-clip: content-box;
 }
 
 *::-webkit-scrollbar-track {
@@ -102,7 +121,12 @@ p {
   height: var(--icon-btn);
   border-radius: var(--radius-control);
   color: var(--text-secondary);
-  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
+}
+
+.icon-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
 }
 
 .icon-btn:hover:not(:disabled) {
@@ -148,6 +172,24 @@ p {
 .tip:focus-visible::after {
   opacity: 1;
   transform: translateX(-50%) translateY(0);
+}
+
+/* 边缘容器内的 tooltip 朝安全方向展开（docs/06 §12） */
+.rail .tip::after {
+  left: calc(100% + 8px);
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.rail .tip:hover::after,
+.rail .tip:focus-visible::after {
+  transform: translateY(-50%);
+}
+
+.composer .tip::after,
+.channel-list .footer .tip::after {
+  top: auto;
+  bottom: calc(100% + 6px);
 }
 
 .mono {
@@ -226,8 +268,84 @@ p {
   }
 }
 
+@keyframes ambient-drift {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(16px, -14px, 0);
+  }
+}
+
+@keyframes ambient-drift-slow {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(-22px, 18px, 0);
+  }
+}
+
+/* 全屏遮罩统一轻模糊，避免纯色压暗的生硬感 */
+.overlay {
+  backdrop-filter: blur(10px) saturate(115%);
+}
+
+/* 通用玻璃表面，组件可局部覆盖 */
+.surface {
+  background: var(--surface-1);
+  border: 1px solid var(--surface-border);
+  box-shadow: var(--shadow-soft);
+  backdrop-filter: blur(18px) saturate(120%);
+}
+
+.surface-elevated {
+  background: var(--surface-3);
+  border: 1px solid var(--surface-border);
+  box-shadow: var(--shadow-panel);
+  backdrop-filter: blur(22px) saturate(125%);
+}
+
+/* ---- 归墟秘境皮肤（data-theme='guixu'）：墨蓝底 + 暗纹 + 鎏金边缘光 ---- */
+:root[data-theme='guixu'] body {
+  background:
+    var(--gui-rune),
+    radial-gradient(1000px 640px at 12% -10%, var(--ambient-a), transparent 62%),
+    radial-gradient(900px 560px at 100% 0%, var(--ambient-b), transparent 60%),
+    radial-gradient(820px 560px at 55% 112%, var(--ambient-c), transparent 64%),
+    var(--bg-base);
+  background-attachment: fixed;
+}
+
+:root[data-theme='guixu'] ::selection {
+  background: var(--accent-soft-strong);
+  color: var(--text-primary);
+}
+
+/* 皮肤下的通用玻璃面板：描一线鎏金边缘光，层次更接近秘境遗卷而非聊天工具 */
+:root[data-theme='guixu'] .surface {
+  border-color: var(--surface-border);
+  box-shadow: var(--shadow-soft), inset 0 1px 0 rgba(217, 180, 90, 0.1);
+}
+
+:root[data-theme='guixu'] .surface-elevated {
+  border-color: var(--surface-border);
+  box-shadow: var(--shadow-panel), inset 0 1px 0 rgba(217, 180, 90, 0.12);
+}
+
 .spin {
   animation: spin 900ms linear infinite;
+}
+
+/* 设置页关闭动效：只保留必要透明度变化（docs/06 §7.5、§11） */
+:root[data-motion='off'] *,
+:root[data-motion='off'] *::before,
+:root[data-motion='off'] *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
 }
 
 /* prefers-reduced-motion：降级为无位移的透明度切换 */

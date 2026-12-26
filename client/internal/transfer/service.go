@@ -52,6 +52,16 @@ func (s *Service) Send(channelID string, paths []string) ([]Transfer, error) {
 	return out, s.wrapErr(err)
 }
 
+// SendDirect 对应 Transfers.SendDirect(channelId, peerId, paths)。
+func (s *Service) SendDirect(channelID, peerID string, paths []string) ([]Transfer, error) {
+	m, err := s.channel(channelID)
+	if err != nil {
+		return nil, s.wrapErr(err)
+	}
+	out, err := m.SendDirect(peerID, paths)
+	return out, s.wrapErr(err)
+}
+
 // List 对应 Transfers.List(channelId)。
 func (s *Service) List(channelID string) ([]Transfer, error) {
 	m, err := s.channel(channelID)
@@ -99,7 +109,7 @@ func (s *Service) SaveAs(transferID, destPath string) (string, error) {
 	return path, s.wrapErr(err)
 }
 
-// Forward 对应契约 1.1.0 的 transfers.forward(transferId, targetChannelId)（F3）。
+// Forward 对应契约 1.2.0 的 transfers.forward(transferId, targetChannelId)（F3）。
 // DTO 由目标信道 Manager 生成：ChannelID=目标信道、Direction="out"、新 fileID/messageId。
 // 源内容通过 OpenContent 逐块解密，目标 SendContent 用目标信道 fileKey 重包 DEK 并重加密，
 // 内存只保留单个 256 KiB 明文块，无明文临时文件。

@@ -1,0 +1,310 @@
+/*
+ * CryHub Mobile 设计 Token
+ *
+ * 视觉基调：克制、扁平、低装饰。不使用环境光晕、渐变按钮、玻璃拟态或彩色 glow。
+ * 主题模式：system / light / dark / guixu（由 stores/theme.ts 写入 <html data-theme="light|dark|guixu">）。
+ * guixu = 归墟秘境（青金 / 墨蓝 + 鎏金 + 低透明度 m1-m5 底图，页面皮肤见 base/components/pages.css）。
+ * 层级约定：
+ *   - --bg-base     页面底色
+ *   - --bg-panel    顶栏 / 底栏 / 弹层等固定区域
+ *   - --surface-card 卡片与气泡
+ *   - --bg-input    输入框、次级容器、chip
+ *   - --accent      主色填充（按钮、徽标、进度；搭配 --on-accent）
+ *   - --accent-text 主色文字 / 图标（在各类表面上保证对比度）
+ * 两套配色均按 WCAG AA 对比度校验（正文 ≥ 4.5:1，图标/边框 ≥ 3:1）。
+ */
+
+/* ---------- 深色（默认 / 显式 dark） ---------- */
+:root,
+:root[data-theme='dark'] {
+  --bg-base: #0f1013;
+  --bg-panel: #15171b;
+  --bg-elevated: #1b1e23;
+  --bg-own: #1e3350;
+  --bg-input: #1e2127;
+
+  --border-subtle: #272b32;
+  --border-strong: #3a3f48;
+
+  --text-primary: #e9ecf1;
+  --text-secondary: #a7aebb;
+  --text-muted: #868e9c;
+
+  --accent: #2f6fe0;
+  --accent-2: #2f6fe0;
+  --accent-strong: #2559bd;
+  --accent-text: #82adff;
+  --on-accent: #ffffff;
+  --on-danger: #1f0d0c;
+
+  --success: #4cc38a;
+  --warning: #e3a93f;
+  --danger: #f07f76;
+  --focus: #82adff;
+
+  --hover: rgba(255, 255, 255, 0.05);
+  --active: rgba(255, 255, 255, 0.09);
+
+  --accent-soft: rgba(47, 111, 224, 0.16);
+  --accent-soft-strong: rgba(47, 111, 224, 0.28);
+  --success-soft: rgba(76, 195, 138, 0.14);
+  --warning-soft: rgba(227, 169, 63, 0.14);
+  --danger-soft: rgba(240, 127, 118, 0.14);
+  --overlay: rgba(6, 7, 9, 0.64);
+
+  /* 阴影层级：1 卡片 / 2 浮层；--shadow-glow 保留为 none（兼容旧引用） */
+  --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.32);
+  --shadow-panel: 0 8px 24px rgba(0, 0, 0, 0.42);
+  --shadow-glow: none;
+
+  /* 实色表面（替代旧玻璃拟态变量，保持命名兼容） */
+  --surface-glass: #15171b;
+  --surface-card: #181a1f;
+  --surface-card-strong: #1c1f24;
+
+  /* 兼容旧 ambient 变量：统一置透明，不再产生环境渐变 */
+  --ambient-a: transparent;
+  --ambient-b: transparent;
+  --ambient-c: transparent;
+
+  --scroll-thumb: rgba(255, 255, 255, 0.22);
+
+  color-scheme: dark;
+}
+
+/* ---------- 浅色：手动选择 light ---------- */
+:root[data-theme='light'] {
+  --bg-base: #f3f4f6;
+  --bg-panel: #ffffff;
+  --bg-elevated: #ffffff;
+  --bg-own: #dce8fb;
+  --bg-input: #eef0f3;
+
+  --border-subtle: #e2e5ea;
+  --border-strong: #c6cbd4;
+
+  --text-primary: #15171c;
+  --text-secondary: #454c59;
+  --text-muted: #5f6675;
+
+  --accent: #2563d9;
+  --accent-2: #2563d9;
+  --accent-strong: #1c4fb0;
+  --accent-text: #1f56c4;
+  --on-accent: #ffffff;
+  --on-danger: #ffffff;
+
+  --success: #0f7a55;
+  --warning: #8a5600;
+  --danger: #c0362c;
+  --focus: #2563d9;
+
+  --hover: rgba(21, 23, 28, 0.045);
+  --active: rgba(21, 23, 28, 0.08);
+
+  --accent-soft: rgba(37, 99, 217, 0.1);
+  --accent-soft-strong: rgba(37, 99, 217, 0.2);
+  --success-soft: rgba(15, 122, 85, 0.1);
+  --warning-soft: rgba(138, 86, 0, 0.1);
+  --danger-soft: rgba(192, 54, 44, 0.1);
+  --overlay: rgba(21, 23, 28, 0.42);
+
+  --shadow-soft: 0 1px 2px rgba(21, 23, 28, 0.06);
+  --shadow-panel: 0 8px 24px rgba(21, 23, 28, 0.14);
+  --shadow-glow: none;
+
+  --surface-glass: #ffffff;
+  --surface-card: #ffffff;
+  --surface-card-strong: #ffffff;
+
+  --ambient-a: transparent;
+  --ambient-b: transparent;
+  --ambient-c: transparent;
+
+  --scroll-thumb: rgba(21, 23, 28, 0.22);
+
+  color-scheme: light;
+}
+
+/* ---------- 归墟秘境：手动选择 guixu（青金 / 墨蓝 + 鎏金） ---------- */
+:root[data-theme='guixu'] {
+  --bg-base: #07131f;
+  --bg-panel: rgba(8, 22, 36, 0.88);
+  --bg-elevated: #10283e;
+  --bg-own: #1a3f66;
+  --bg-input: rgba(14, 34, 52, 0.86);
+
+  --border-subtle: #1d3a52;
+  --border-strong: #7d6532;
+
+  --text-primary: #eef5fb;
+  --text-secondary: #b9cbdb;
+  --text-muted: #8fa9bf;
+
+  --accent: #c9a24b;
+  --accent-2: #2f7fb5;
+  --accent-strong: #a9863c;
+  --accent-text: #e6c67e;
+  --on-accent: #17120a;
+  --on-danger: #2a0d0a;
+
+  --success: #5fd0a0;
+  --warning: #e8b45a;
+  --danger: #ff8f7f;
+  --focus: #e6c67e;
+
+  --hover: rgba(230, 198, 126, 0.08);
+  --active: rgba(230, 198, 126, 0.14);
+
+  --accent-soft: rgba(201, 162, 75, 0.14);
+  --accent-soft-strong: rgba(201, 162, 75, 0.26);
+  --success-soft: rgba(95, 208, 160, 0.14);
+  --warning-soft: rgba(232, 180, 90, 0.14);
+  --danger-soft: rgba(255, 143, 127, 0.14);
+  --overlay: rgba(3, 9, 16, 0.72);
+
+  /* 阴影层级：深墨投影 + 鎏金细高光，--shadow-glow 保留为 none（兼容旧引用） */
+  --shadow-soft: 0 2px 8px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(230, 198, 126, 0.06);
+  --shadow-panel: 0 12px 32px rgba(0, 0, 0, 0.55);
+  --shadow-glow: none;
+
+  /* 半透明深墨表面：让低透明度底图在卡片 / 弹层下透出微光，正文对比度仍 ≥ 4.5:1 */
+  --surface-glass: rgba(11, 29, 46, 0.88);
+  --surface-card: rgba(12, 31, 49, 0.84);
+  --surface-card-strong: rgba(15, 36, 55, 0.95);
+
+  /* 兼容旧 ambient 变量：统一置透明，环境光由 .page 的 guixu 背景层提供 */
+  --ambient-a: transparent;
+  --ambient-b: transparent;
+  --ambient-c: transparent;
+
+  --scroll-thumb: rgba(230, 198, 126, 0.28);
+
+  /* 头像：青金石 / 紫晶 / 翡翠等宝石色（搭配白字，对比度 ≥ 4.5:1） */
+  --avatar-1: #2f5fa8;
+  --avatar-2: #5b4bb0;
+  --avatar-3: #1f7a66;
+  --avatar-4: #9a5a22;
+  --avatar-5: #a8455f;
+  --avatar-6: #1f6d85;
+  --avatar-7: #8a6a2f;
+  --avatar-8: #3a5fb0;
+
+  /* 低透明度秘境底图（移动端 m1-m5；theme.ts 与页面级规则可覆盖为其它张） */
+  --guixu-bg-image: url('/static/bg/m1.webp');
+
+  color-scheme: dark;
+}
+
+/* ---------- 浅色：未设置 data-theme 时跟随系统（脚本未就绪的兜底） ---------- */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme='dark']):not([data-theme='light']):not([data-theme='guixu']) {
+    --bg-base: #f3f4f6;
+    --bg-panel: #ffffff;
+    --bg-elevated: #ffffff;
+    --bg-own: #dce8fb;
+    --bg-input: #eef0f3;
+
+    --border-subtle: #e2e5ea;
+    --border-strong: #c6cbd4;
+
+    --text-primary: #15171c;
+    --text-secondary: #454c59;
+    --text-muted: #5f6675;
+
+    --accent: #2563d9;
+    --accent-2: #2563d9;
+    --accent-strong: #1c4fb0;
+    --accent-text: #1f56c4;
+    --on-accent: #ffffff;
+    --on-danger: #ffffff;
+
+    --success: #0f7a55;
+    --warning: #8a5600;
+    --danger: #c0362c;
+    --focus: #2563d9;
+
+    --hover: rgba(21, 23, 28, 0.045);
+    --active: rgba(21, 23, 28, 0.08);
+
+    --accent-soft: rgba(37, 99, 217, 0.1);
+    --accent-soft-strong: rgba(37, 99, 217, 0.2);
+    --success-soft: rgba(15, 122, 85, 0.1);
+    --warning-soft: rgba(138, 86, 0, 0.1);
+    --danger-soft: rgba(192, 54, 44, 0.1);
+    --overlay: rgba(21, 23, 28, 0.42);
+
+    --shadow-soft: 0 1px 2px rgba(21, 23, 28, 0.06);
+    --shadow-panel: 0 8px 24px rgba(21, 23, 28, 0.14);
+    --shadow-glow: none;
+
+    --surface-glass: #ffffff;
+    --surface-card: #ffffff;
+    --surface-card-strong: #ffffff;
+
+    --ambient-a: transparent;
+    --ambient-b: transparent;
+    --ambient-c: transparent;
+
+    --scroll-thumb: rgba(21, 23, 28, 0.22);
+
+    color-scheme: light;
+  }
+}
+
+/* ---------- 与主题无关的尺寸 / 排版 / 动效 / 层级 ---------- */
+:root {
+  --font-ui: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'HarmonyOS Sans SC', 'Microsoft YaHei UI',
+    'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'SFMono-Regular', 'JetBrains Mono', Consolas, 'Liberation Mono', monospace;
+
+  --fs-body: 15px;
+  --fs-compact: 13px;
+  --fs-title: 17px;
+  --fs-large: 20px;
+  --lh-body: 1.55;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* 圆角层级：小件 6 / 控件 10 / 卡片 14 / 气泡 14 / 底部弹层 18 */
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-control: 10px;
+  --radius-card: 14px;
+  --radius-bubble: 14px;
+  --radius-sheet: 18px;
+  --radius-full: 999px;
+
+  --tap-min: 44px;
+  --nav-height: 52px;
+  --tab-height: 56px;
+  --content-max: 600px;
+
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+
+  --dur-fast: 150ms;
+  --ease-out: cubic-bezier(0, 0, 0.2, 1);
+
+  --z-nav: 20;
+  --z-modal: 100;
+  --z-toast: 220;
+
+  /* 头像纯色（两套主题通用，白色字对比度 ≥ 4.5:1） */
+  --avatar-1: #3b6fd4;
+  --avatar-2: #5a57c9;
+  --avatar-3: #237a64;
+  --avatar-4: #a35a22;
+  --avatar-5: #b34d6a;
+  --avatar-6: #247296;
+  --avatar-7: #8a6a2f;
+  --avatar-8: #4a6bc4;
+}

@@ -4,7 +4,7 @@ import { Check, CircleAlert, Info, TriangleAlert } from 'lucide-vue-next';
 import { computed } from 'vue';
 import type { Component } from 'vue';
 
-import { dismissToast, toasts } from '@/state/toast';
+import { activateToast, toasts } from '@/state/toast';
 import type { ToastTone } from '@/state/toast';
 
 const icons: Record<ToastTone, Component> = {
@@ -24,7 +24,8 @@ const visible = computed(() => toasts.value);
       :key="toast.id"
       class="toast"
       :class="toast.tone"
-      @click="dismissToast(toast.id)"
+      :title="toast.action?.label"
+      @click="activateToast(toast.id)"
     >
       <component :is="icons[toast.tone]" class="glyph" aria-hidden="true" />
       <span class="msg">{{ toast.message }}</span>
@@ -48,13 +49,14 @@ const visible = computed(() => toasts.value);
 .toast {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
-  max-width: 420px;
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-control);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-  box-shadow: var(--shadow-panel);
+  gap: 9px;
+  max-width: 460px;
+  padding: 10px 14px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  border: 1px solid var(--surface-border);
+  box-shadow: var(--shadow-panel), 0 1px 0 var(--surface-highlight) inset;
+  backdrop-filter: blur(18px) saturate(125%);
   color: var(--text-primary);
   font-size: var(--fs-compact);
   pointer-events: auto;

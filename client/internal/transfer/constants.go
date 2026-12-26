@@ -48,7 +48,8 @@ const (
 
 // DEK 分发模式（OFFER.dekMode）。
 const (
-	DEKModeChannelFileKey byte = 0 // wrappedDEK = AEAD(channelFileKey)
+	DEKModeChannelFileKey byte = 0 // wrappedDEK = AEAD(channelFileKey)（旧版对称模式）
+	DEKModeChannelRSA     byte = 1 // rsaWrappedDEK = RSA私钥加密(DEK)，接收方用信道RSA公钥解密
 )
 
 // 传输状态（与 docs/09 TransferState 一致）。

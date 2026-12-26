@@ -1,0 +1,5 @@
+// CryHub Mobile Android WebView 壳工程：将 uni-app H5 构建产物（assets/www）打包为 APK。
+// 依赖仅使用 Android SDK 内置 API（无 androidx / 第三方库），构建产物由 scripts/build-apk.mjs 生成。
+plugins {
+    id 'com.android.application' version '8.5.2' apply false
+}

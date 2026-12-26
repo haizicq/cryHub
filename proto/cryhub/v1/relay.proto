@@ -18,6 +18,8 @@ message ClientFrame {
     Ack ack = 12;
     Ping ping = 13;
     Leave leave = 14;
+    // 主动拉取当前在线成员列表（客户端每几秒轮询一次；服务端不持久化）。
+    RosterRequest roster_request = 15;
   }
 }
 
@@ -42,6 +44,9 @@ message Hello {
   bytes nonce_echo = 11;
   bytes proof = 12;
   bytes sig = 13;
+  string terminal_type = 14; // 终端类型：desktop | mobile（展示用元数据，不参与签名）
+  // 终端昵称（展示用元数据，不参与签名；缺省为空）。
+  string nickname = 15;
 }
 
 message Data {
@@ -49,11 +54,11 @@ message Data {
   bytes sender_id = 2;
   bytes msg_id = 3;
   uint32 key_id = 4;
-  uint32 kind = 5;
+  uint32 kind = 5;       // 业务类型：1..12；12=DIRECT_TEXT（单聊文本）
   int64 ts = 6;
   bytes ciphertext = 7;
   bytes sig = 8;
-  bytes target_id = 9;
+  bytes target_id = 9;   // 定向单播目标 memberID（8B）；白名单 kind={5,6,8,9,12}；12 必填且不得等于 sender_id
 }
 
 message Ack {
@@ -70,6 +75,16 @@ message Leave {
   uint32 reason = 1;
 }
 
+// RosterRequest 只声明“请给我当前在线的成员列表”，不带任何凭证。
+// 服务端按本连接已准入的 channel 返回 Roster。
+message RosterRequest {}
+
+// Roster 是某信道当前的在线成员快照（仅内存，连接断开即消失）。
+message Roster {
+  repeated RosterMember roster = 1;
+  int64 server_time = 2;
+}
+
 message ServerFrame {
   uint32 seq = 1;
   oneof body {
@@ -80,6 +95,7 @@ message ServerFrame {
     Ack ack = 13;
     Pong pong = 14;
     Error error = 15;
+    Roster roster = 16;
   }
 }
 
@@ -104,6 +120,9 @@ message RosterMember {
   bytes x25519_pub = 3;
   uint32 status = 4;
   int64 joined_at = 5;
+  string terminal_type = 6; // 终端类型：desktop | mobile
+  // 成员昵称（终端在 Hello 中上报，缺省为空）。
+  string display_name = 7;
 }
 
 message Presence {

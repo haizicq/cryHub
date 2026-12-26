@@ -23,7 +23,16 @@ type Offer struct {
 	TotalChunks uint32
 	DEKMode     byte
 	WrappedDEK  [48]byte
+	// RSAWrappedDEK 是 DEKModeChannelRSA 下用信道 RSA 私钥加密的 DEK（接收方公钥解密）。
+	RSAWrappedDEK []byte
+	// PeerID 是可选 8B 单聊目标 memberID；空表示群聊文件。
+	PeerID []byte
+	// Thumbnail 是可选的图片缩略图（JPEG）；接收方收到 OFFER 即可先展示模糊小图。
+	Thumbnail []byte
 }
+
+// MaxThumbnailBytes 是 OFFER 内嵌缩略图上限（保证单帧不超限）。
+const MaxThumbnailBytes = 96 << 10
 
 // Marshal 序列化 OFFER 载荷。
 func (o Offer) Marshal() ([]byte, error) {
@@ -49,6 +58,33 @@ func (o Offer) Marshal() ([]byte, error) {
 	out = append(out, b4[:]...)
 	out = append(out, o.DEKMode)
 	out = append(out, o.WrappedDEK[:]...)
+	if o.DEKMode == DEKModeChannelRSA {
+		if len(o.PeerID) != 0 && len(o.PeerID) != 8 {
+			return nil, fmt.Errorf("%w: bad peer id length %d", ErrPayloadInvalid, len(o.PeerID))
+		}
+		out = append(out, byte(len(o.PeerID)))
+		out = append(out, o.PeerID...)
+		if len(o.RSAWrappedDEK) == 0 || len(o.RSAWrappedDEK) > 1024 {
+			return nil, fmt.Errorf("%w: bad rsa wrapped dek length %d", ErrPayloadInvalid, len(o.RSAWrappedDEK))
+		}
+		var l [2]byte
+		binary.BigEndian.PutUint16(l[:], uint16(len(o.RSAWrappedDEK)))
+		out = append(out, l[:]...)
+		out = append(out, o.RSAWrappedDEK...)
+		if len(o.Thumbnail) > 0 {
+			var tl [4]byte
+			binary.BigEndian.PutUint32(tl[:], uint32(len(o.Thumbnail)))
+			out = append(out, tl[:]...)
+			out = append(out, o.Thumbnail...)
+		}
+		return out, nil
+	}
+	if len(o.PeerID) > 0 {
+		if len(o.PeerID) != 8 {
+			return nil, fmt.Errorf("%w: bad peer id length %d", ErrPayloadInvalid, len(o.PeerID))
+		}
+		out = append(out, o.PeerID...)
+	}
 	return out, nil
 }
 
@@ -78,6 +114,44 @@ func ParseOffer(b []byte) (*Offer, error) {
 	o.TotalChunks = binary.BigEndian.Uint32(rest[40:44])
 	o.DEKMode = rest[44]
 	copy(o.WrappedDEK[:], rest[45:93])
+	rest = rest[93:]
+	if o.DEKMode == DEKModeChannelRSA {
+		if len(rest) < 1 {
+			return nil, ErrPayloadTooShort
+		}
+		peerLen := int(rest[0])
+		rest = rest[1:]
+		if peerLen != 0 && peerLen != 8 {
+			return nil, fmt.Errorf("%w: peer length", ErrPayloadInvalid)
+		}
+		if len(rest) < peerLen+2 {
+			return nil, ErrPayloadTooShort
+		}
+		if peerLen > 0 {
+			o.PeerID = append([]byte(nil), rest[:peerLen]...)
+		}
+		rest = rest[peerLen:]
+		rsaLen := int(binary.BigEndian.Uint16(rest[:2]))
+		rest = rest[2:]
+		if rsaLen == 0 || rsaLen > len(rest) {
+			return nil, fmt.Errorf("%w: rsa wrapped dek", ErrPayloadInvalid)
+		}
+		o.RSAWrappedDEK = append([]byte(nil), rest[:rsaLen]...)
+		rest = rest[rsaLen:]
+		if len(rest) >= 4 {
+			thumbLen := int(binary.BigEndian.Uint32(rest[:4]))
+			if thumbLen > 0 {
+				if thumbLen > MaxThumbnailBytes || len(rest) < 4+thumbLen {
+					return nil, fmt.Errorf("%w: thumbnail", ErrPayloadInvalid)
+				}
+				o.Thumbnail = append([]byte(nil), rest[4:4+thumbLen]...)
+			}
+		}
+		return o, nil
+	}
+	if len(rest) >= 8 {
+		o.PeerID = append([]byte(nil), rest[:8]...)
+	}
 	return o, nil
 }
 
@@ -99,8 +173,14 @@ func (o *Offer) Validate(maxFileBytes int64) error {
 	if o.Size > uint64(maxFileBytes) {
 		return fmt.Errorf("%w: file size exceeds limit", ErrPayloadInvalid)
 	}
-	if o.DEKMode != DEKModeChannelFileKey {
+	if o.DEKMode != DEKModeChannelFileKey && o.DEKMode != DEKModeChannelRSA {
 		return fmt.Errorf("%w: unsupported dek mode %d", ErrPayloadInvalid, o.DEKMode)
+	}
+	if o.DEKMode == DEKModeChannelRSA && len(o.RSAWrappedDEK) == 0 {
+		return fmt.Errorf("%w: missing rsa wrapped dek", ErrPayloadInvalid)
+	}
+	if len(o.Thumbnail) > MaxThumbnailBytes {
+		return fmt.Errorf("%w: thumbnail too large", ErrPayloadInvalid)
 	}
 	return nil
 }

@@ -10,6 +10,7 @@ const (
 	EventMessageNew     = "message:new"
 	EventMessageState   = "message:state"
 	EventTransferProg   = "transfer:progress"
+	EventTransferState  = "transfer:state"
 	EventRelayState     = "relay:state"
 	EventMemberPresence = "member:presence"
 	EventErrorToast     = "error:toast"
@@ -18,6 +19,19 @@ const (
 	EventReadUpdate     = "read:update"
 	EventMemberRemoved  = "member:removed"
 	EventSASState       = "sas:state"
+	// 1.2 增补（只增不改）。
+	EventClipboardCleared = "clipboard:cleared"
+	EventNotifyShow       = "notify:show"
+	// 附件/目录增补：聊天/文件目录配置变更（迁移成功、空间切换、位置变化）。
+	EventStorageChanged = "storage:changed"
+	// 版本更新：下载/安装进度（只含字节数与百分比）。
+	EventUpdateProgress = "update:progress"
+	// 密文调试：仅当调试开关开启时，实时发送/接收文本消息后附加的密文记录。
+	EventMessageDebug = "message:debug"
+	// 群聊发送回执：Ack.detail 里已入队接收的在线成员列表（用于展示已接收成员与未送达提醒）。
+	EventMessageReceipt = "message:receipt"
+	// 阅后即焚到期销毁：{channelId, messageId, peerId}（群聊 peerId=null）。
+	EventMessageBurned = "message:burned"
 )
 
 // Bus 是 Go 侧事件分发点：

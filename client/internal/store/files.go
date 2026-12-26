@@ -13,6 +13,7 @@ const (
 	FileStateSending   = 2
 	FileStateFailed    = 3
 	FileStateCanceled  = 4
+	FileStateQueued    = 5
 )
 
 // 文件方向。
@@ -25,6 +26,7 @@ const (
 type FileRecord struct {
 	FileID    [16]byte
 	SenderID  string
+	PeerID    string
 	ChannelPK int64
 	BlobPath  string
 	Size      int64
@@ -69,13 +71,13 @@ func (s *Store) UpsertFile(f FileRecord) error {
 	if f.Bitmap == nil {
 		f.Bitmap = []byte{}
 	}
-	_, err = s.db.Exec(`INSERT INTO files(file_id,sender_id,channel_pk,blob_path,size,chunks,bitmap,state,dir,message_id,name_ct,mime_ct,blake3,created_at)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	_, err = s.db.Exec(`INSERT INTO files(file_id,sender_id,peer_id,channel_pk,blob_path,size,chunks,bitmap,state,dir,message_id,name_ct,mime_ct,blake3,created_at)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(sender_id,file_id) DO UPDATE SET
-  channel_pk=excluded.channel_pk, blob_path=excluded.blob_path, size=excluded.size, chunks=excluded.chunks,
+  peer_id=excluded.peer_id, channel_pk=excluded.channel_pk, blob_path=excluded.blob_path, size=excluded.size, chunks=excluded.chunks,
   bitmap=excluded.bitmap, state=excluded.state, dir=excluded.dir, message_id=excluded.message_id,
   name_ct=excluded.name_ct, mime_ct=excluded.mime_ct, blake3=excluded.blake3`,
-		f.FileID[:], f.SenderID, f.ChannelPK, f.BlobPath, f.Size, f.Chunks, f.Bitmap, f.State, f.Dir,
+		f.FileID[:], f.SenderID, f.PeerID, f.ChannelPK, f.BlobPath, f.Size, f.Chunks, f.Bitmap, f.State, f.Dir,
 		f.MessageID, nameCT, mimeCT, f.BLAKE3, f.CreatedAt)
 	return err
 }
@@ -98,7 +100,7 @@ func (s *Store) UpdateFileProgress(senderID string, fileID []byte, bitmap []byte
 
 // GetFile 按 (senderID, fileID) 读取一条文件记录。
 func (s *Store) GetFile(senderID string, fileID []byte) (*FileRecord, error) {
-	row := s.db.QueryRow(`SELECT file_id,sender_id,channel_pk,blob_path,size,chunks,bitmap,state,dir,message_id,name_ct,mime_ct,blake3,created_at
+	row := s.db.QueryRow(`SELECT file_id,sender_id,peer_id,channel_pk,blob_path,size,chunks,bitmap,state,dir,message_id,name_ct,mime_ct,blake3,created_at
 FROM files WHERE sender_id=? AND file_id=?`, senderID, fileID)
 	f, err := s.scanFile(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -109,7 +111,7 @@ FROM files WHERE sender_id=? AND file_id=?`, senderID, fileID)
 
 // ListFiles 读取信道的全部文件记录（新→旧）。
 func (s *Store) ListFiles(channelPK int64) ([]FileRecord, error) {
-	rows, err := s.db.Query(`SELECT file_id,sender_id,channel_pk,blob_path,size,chunks,bitmap,state,dir,message_id,name_ct,mime_ct,blake3,created_at
+	rows, err := s.db.Query(`SELECT file_id,sender_id,peer_id,channel_pk,blob_path,size,chunks,bitmap,state,dir,message_id,name_ct,mime_ct,blake3,created_at
 FROM files WHERE channel_pk=? ORDER BY created_at DESC, id DESC`, channelPK)
 	if err != nil {
 		return nil, err
@@ -126,6 +128,15 @@ FROM files WHERE channel_pk=? ORDER BY created_at DESC, id DESC`, channelPK)
 	return out, rows.Err()
 }
 
+// FindFileChannel 按 fileID 在所有信道中查找文件记录所属信道（用于重启/轮换后按 transferID 反查）。
+func (s *Store) FindFileChannel(fileID []byte) (channelID string, senderID string, err error) {
+	err = s.db.QueryRow(`SELECT c.channel_id, f.sender_id FROM files f JOIN channels c ON c.id=f.channel_pk WHERE f.file_id=? LIMIT 1`, fileID).Scan(&channelID, &senderID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", ErrNotFound
+	}
+	return channelID, senderID, err
+}
+
 // DeleteFile 删除一条文件记录（退出信道 / 取消传输）。
 func (s *Store) DeleteFile(senderID string, fileID []byte) error {
 	_, err := s.db.Exec(`DELETE FROM files WHERE sender_id=? AND file_id=?`, senderID, fileID)
@@ -140,7 +151,7 @@ func (s *Store) scanFile(row rowScanner) (*FileRecord, error) {
 	var f FileRecord
 	var fileID []byte
 	var nameCT, mimeCT, bitmap, sum, messageID []byte
-	if err := row.Scan(&fileID, &f.SenderID, &f.ChannelPK, &f.BlobPath, &f.Size, &f.Chunks, &bitmap,
+	if err := row.Scan(&fileID, &f.SenderID, &f.PeerID, &f.ChannelPK, &f.BlobPath, &f.Size, &f.Chunks, &bitmap,
 		&f.State, &f.Dir, &messageID, &nameCT, &mimeCT, &sum, &f.CreatedAt); err != nil {
 		return nil, err
 	}

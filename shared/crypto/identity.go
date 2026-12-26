@@ -139,6 +139,36 @@ type DataHeader struct {
 	TargetID  []byte
 }
 
+// NewDataHeader 校验并构造 DataHeader（群聊/单聊统一 AAD 与签名的入口）。
+// channelID 归一化大写；senderID 8B、msgID 16B；targetID 为空或 8B；kind ≤ 255（编码为 1B）。
+func NewDataHeader(channelID string, senderID, msgID []byte, keyID, kind uint32, ts int64, targetID []byte) (DataHeader, error) {
+	ch, err := normalizeChannelID(channelID)
+	if err != nil {
+		return DataHeader{}, err
+	}
+	if len(senderID) != 8 {
+		return DataHeader{}, fmt.Errorf("%w: sender id must be 8 bytes", ErrInvalidInput)
+	}
+	if len(msgID) != 16 {
+		return DataHeader{}, fmt.Errorf("%w: msg id must be 16 bytes", ErrInvalidInput)
+	}
+	if kind > 255 {
+		return DataHeader{}, fmt.Errorf("%w: kind must fit in one byte", ErrInvalidInput)
+	}
+	if len(targetID) != 0 && len(targetID) != 8 {
+		return DataHeader{}, fmt.Errorf("%w: target id must be 0 or 8 bytes", ErrInvalidInput)
+	}
+	return DataHeader{
+		ChannelID: ch,
+		SenderID:  append([]byte(nil), senderID...),
+		MsgID:     append([]byte(nil), msgID...),
+		KeyID:     keyID,
+		Kind:      kind,
+		TS:        ts,
+		TargetID:  append([]byte(nil), targetID...),
+	}, nil
+}
+
 func (h DataHeader) encode() []byte {
 	out := make([]byte, 0, 16+8+16+4+1+8+1+len(h.TargetID))
 	out = append(out, []byte(h.ChannelID)...)

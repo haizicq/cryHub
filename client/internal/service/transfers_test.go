@@ -33,10 +33,12 @@ func (f *fakeBackend) TransferByID(transferID string) (*transfer.Manager, error)
 	return nil, errNoManager
 }
 
+func (f *fakeBackend) EnsureChannelOnline(string) error { return f.err }
+
 func TestTransfersRoutingAndErrorWrapper(t *testing.T) {
 	var wrapped []error
 	tr := NewTransfers(&fakeBackend{managers: map[string]*transfer.Manager{}, byID: map[string]*transfer.Manager{}})
-	tr.SetErrorWrapper(func(err error) error {
+	tr.setErrorWrapper(func(err error) error {
 		wrapped = append(wrapped, err)
 		return err
 	})

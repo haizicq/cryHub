@@ -37,12 +37,17 @@ const (
 	DropChannelBandwidth
 	// DropFrameTooLarge 表示超过单帧上限的帧。
 	DropFrameTooLarge
+	// DropEgressLimited 表示目标 peer 的单连接出向带宽耗尽而丢弃的副本（docs/07 §8）。
+	DropEgressLimited
+	// DropHandshakeTimeout 表示握手未在 handshake_timeout 内完成。
+	DropHandshakeTimeout
 	dropReasonCount
 )
 
 var dropReasonNames = [dropReasonCount]string{
 	"invalid", "rate_limited", "queue_full", "seq_replay",
 	"unknown_kind", "channel_bandwidth", "frame_too_large",
+	"egress_limited", "handshake_timeout",
 }
 
 // ConnRejectReason 是 cryhub_conn_rejects_total{reason} 的固定取值。
@@ -72,14 +77,16 @@ const (
 	FrameLeave
 	// FrameAck 对应 ClientFrame.ack（v1 预留，服务端只丢弃计数）。
 	FrameAck
+	// FrameRoster 对应 ClientFrame.roster_request（在线成员轮询）。
+	FrameRoster
 	controlFrameCount
 )
 
-var controlFrameNames = [controlFrameCount]string{"hello_request", "hello", "ping", "leave", "ack"}
+var controlFrameNames = [controlFrameCount]string{"hello_request", "hello", "ping", "leave", "ack", "roster_request"}
 
 const (
-	// maxFrameKind 是 Data.kind 的最大值（shared/wire 中 1..11）。
-	maxFrameKind = 11
+	// maxFrameKind 是 Data.kind 的最大值（shared/wire 中 1..12，含 DIRECT_TEXT）。
+	maxFrameKind = 12
 	// maxChannelSeries 限制 channel_hash 标签的序列数，超出后聚合到 otherLabel。
 	maxChannelSeries = 1024
 	// otherLabel 是越界/溢出标签的兜底值。
@@ -91,6 +98,7 @@ type channelCounters struct {
 	framesOut atomic.Uint64
 	bytesOut  atomic.Uint64
 	dropped   atomic.Uint64
+	members   atomic.Int64
 }
 
 // Metrics 是进程内指标集合。零值不可用，请用 NewMetrics。
@@ -117,24 +125,69 @@ type Metrics struct {
 	chMu     sync.RWMutex
 	channels map[string]*channelCounters
 
-	histMu      sync.Mutex
-	histBuckets []float64
-	histCounts  []uint64
-	histSum     float64
-	histCount   uint64
+	hist      *histogram // 握手耗时
+	sendWait  *histogram // 入队到 Send 完成的等待延迟
+	startedAt time.Time
+}
+
+// histogram 是固定桶直方图（桶计数非累积，导出时按 le 累加）。
+type histogram struct {
+	mu      sync.Mutex
+	buckets []float64
+	counts  []uint64 // 末位为 +Inf
+	sum     float64
+	count   uint64
+}
+
+func newHistogram(buckets []float64) *histogram {
+	return &histogram{buckets: buckets, counts: make([]uint64, len(buckets)+1)}
+}
+
+func (h *histogram) observe(sec float64) {
+	if h == nil || sec < 0 {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.sum += sec
+	h.count++
+	for i, b := range h.buckets {
+		if sec <= b {
+			h.counts[i]++
+			return
+		}
+	}
+	h.counts[len(h.buckets)]++
+}
+
+// writeProm 按 Prometheus 文本格式写一条 histogram。
+func (h *histogram) writeProm(b *bytes.Buffer, name, help string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	fmt.Fprintf(b, "# HELP %s %s\n# TYPE %s histogram\n", name, help, name)
+	var cum uint64
+	for i, bound := range h.buckets {
+		cum += h.counts[i]
+		fmt.Fprintf(b, "%s_bucket{le=%q} %d\n", name, strconv.FormatFloat(bound, 'g', -1, 64), cum)
+	}
+	cum += h.counts[len(h.buckets)]
+	fmt.Fprintf(b, "%s_bucket{le=\"+Inf\"} %d\n", name, cum)
+	fmt.Fprintf(b, "%s_sum %s\n", name, strconv.FormatFloat(h.sum, 'g', -1, 64))
+	fmt.Fprintf(b, "%s_count %d\n", name, h.count)
 }
 
 // otherLabelIndex 是 framesInKind 中兜底槽位的下标。
 const otherLabelIndex = maxFrameKind + 1
 
-// NewMetrics 创建空的指标集合。握手直方图用固定桶（秒）。
+// NewMetrics 创建空的指标集合。延迟直方图用固定桶（秒）。
 func NewMetrics() *Metrics {
 	buckets := []float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
 	return &Metrics{
-		rejects:     make(map[string]*atomic.Uint64),
-		channels:    make(map[string]*channelCounters),
-		histBuckets: buckets,
-		histCounts:  make([]uint64, len(buckets)+1), // 末位为 +Inf
+		rejects:   make(map[string]*atomic.Uint64),
+		channels:  make(map[string]*channelCounters),
+		hist:      newHistogram(buckets),
+		sendWait:  newHistogram(buckets),
+		startedAt: time.Now(),
 	}
 }
 
@@ -236,18 +289,26 @@ func (m *Metrics) ObserveHandshake(d time.Duration) {
 	if m == nil || d < 0 {
 		return
 	}
-	sec := d.Seconds()
-	m.histMu.Lock()
-	defer m.histMu.Unlock()
-	m.histSum += sec
-	m.histCount++
-	for i, b := range m.histBuckets {
-		if sec <= b {
-			m.histCounts[i]++
-			return
-		}
+	m.hist.observe(d.Seconds())
+}
+
+// ObserveSendWait 记录一帧从入队到 Send 完成的等待延迟（秒）。
+func (m *Metrics) ObserveSendWait(d time.Duration) {
+	if m == nil || d < 0 {
+		return
 	}
-	m.histCounts[len(m.histBuckets)]++
+	m.sendWait.observe(d.Seconds())
+}
+
+// SetChannelMembers 更新某信道的在线成员数（标签只用 8 hex channel_hash）。
+func (m *Metrics) SetChannelMembers(hash string, n int) {
+	if m == nil {
+		return
+	}
+	if n < 0 {
+		n = 0
+	}
+	m.channelCounters(hash).members.Store(int64(n))
 }
 
 // addQueue 更新全局队列深度（入队为正、出队为负）。
@@ -374,6 +435,16 @@ func (h *Hub) WriteMetrics(w io.Writer) error {
 	gauge("cryhub_ip_connections", "Live sessions tracked by the per-IP limiter.", m.ipConns.Load())
 	gauge("cryhub_ip_sources", "Distinct source addresses tracked by the per-IP limiter.", m.ipAddrs.Load())
 
+	// 容量/限流参数快照（与 docs/07 §8 对齐，便于梯子式告警与扩容比对）。
+	gauge("cryhub_limit_connections", "Configured global connection limit.", int64(h.limits.MaxConnections))
+	gauge("cryhub_limit_conns_per_ip", "Configured per-IP connection limit.", int64(h.limits.MaxConnsPerIP))
+	gauge("cryhub_limit_queue_frames_per_peer", "Configured send queue depth per peer.", int64(h.limits.QueueFrames))
+	gauge("cryhub_limit_queue_bytes_per_peer", "Configured send queue byte cap per peer.", h.limits.QueueBytesPerPeer)
+	gauge("cryhub_limit_queue_budget_bytes", "Configured total send queue byte budget.", h.limits.QueueBudget)
+	gauge("cryhub_limit_memory_budget_bytes", "Configured estimated memory budget.", h.limits.MemoryBudget)
+	gauge("cryhub_limit_egress_bytes_per_second", "Configured per-connection outbound byte rate.", h.limits.EgressRate)
+	gauge("cryhub_limit_channel_bytes_per_second", "Configured per-channel outbound byte rate.", h.limits.ChannelByteRate)
+
 	// cryhub_frames_in_total{kind}：kind 为 Data.kind 数值或控制帧类型名。
 	b.WriteString("# HELP cryhub_frames_in_total Client frames received, by kind.\n# TYPE cryhub_frames_in_total counter\n")
 	for kind := uint32(1); kind <= maxFrameKind; kind++ {
@@ -410,6 +481,12 @@ func (h *Hub) WriteMetrics(w io.Writer) error {
 		}
 	}
 
+	// cryhub_members 即使没有存活信道也输出 HELP/TYPE，便于告警规则先上线。
+	b.WriteString("# HELP cryhub_members Online members per channel (hash-labeled, docs/05 §8.1).\n# TYPE cryhub_members gauge\n")
+	for _, c := range m.channelSnapshot() {
+		fmt.Fprintf(&b, "cryhub_members{channel_hash=%q} %d\n", c.hash, c.members)
+	}
+
 	b.WriteString("# HELP cryhub_dropped_total Frames dropped, by reason.\n# TYPE cryhub_dropped_total counter\n")
 	for i := DropReason(0); i < dropReasonCount; i++ {
 		if v := m.drops[i].Load(); v > 0 {
@@ -431,18 +508,8 @@ func (h *Hub) WriteMetrics(w io.Writer) error {
 		}
 	}
 
-	m.histMu.Lock()
-	b.WriteString("# HELP cryhub_handshake_seconds Handshake duration in seconds.\n# TYPE cryhub_handshake_seconds histogram\n")
-	var cum uint64
-	for i, bound := range m.histBuckets {
-		cum += m.histCounts[i] // 分桶计数非累积，导出时按 le 累加
-		fmt.Fprintf(&b, "cryhub_handshake_seconds_bucket{le=%q} %d\n", strconv.FormatFloat(bound, 'g', -1, 64), cum)
-	}
-	cum += m.histCounts[len(m.histBuckets)]
-	fmt.Fprintf(&b, "cryhub_handshake_seconds_bucket{le=\"+Inf\"} %d\n", cum)
-	fmt.Fprintf(&b, "cryhub_handshake_seconds_sum %s\n", strconv.FormatFloat(m.histSum, 'g', -1, 64))
-	fmt.Fprintf(&b, "cryhub_handshake_seconds_count %d\n", m.histCount)
-	m.histMu.Unlock()
+	m.hist.writeProm(&b, "cryhub_handshake_seconds", "Handshake duration in seconds.")
+	m.sendWait.writeProm(&b, "cryhub_send_wait_seconds", "Time a frame waited from enqueue to send completion, in seconds.")
 
 	_, err := w.Write(b.Bytes())
 	return err
@@ -452,6 +519,7 @@ func (h *Hub) WriteMetrics(w io.Writer) error {
 type channelSample struct {
 	hash                   string
 	frames, bytes, dropped uint64
+	members                int64
 }
 
 // channelSnapshot 返回当前信道标签的稳定排序副本（持锁读取，避免与新建序列竞争）。
@@ -464,6 +532,7 @@ func (m *Metrics) channelSnapshot() []channelSample {
 			frames:  cc.framesOut.Load(),
 			bytes:   cc.bytesOut.Load(),
 			dropped: cc.dropped.Load(),
+			members: cc.members.Load(),
 		})
 	}
 	m.chMu.RUnlock()

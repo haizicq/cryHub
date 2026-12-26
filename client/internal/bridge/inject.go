@@ -1,5 +1,6 @@
-// Package bridge 把 Wails v3 的 Call/Events 运行时适配成 docs/09 §7 约定的
-// window.__CRYHUB_BRIDGE__（App/Vault/Channels/Messages/Relay + Events）。
+// Package bridge 把 Wails v3 的 Call/Events/Window 运行时适配成 docs/09 §7 约定的
+// window.__CRYHUB_BRIDGE__（App/Vault/Channels/Messages/Transfers/Relay/System + Events）
+// 以及自定义窗口控制使用的 window.__CRYHUB_WINDOW__。
 //
 // 为什么不用 wails3 generate bindings：
 //   - 契约 §7 要求宿主注入全局对象，适配层只认 __CRYHUB_BRIDGE__；
@@ -24,7 +25,7 @@ const ScriptPath = "/__cryhub_bridge.js"
 const PackagePath = "cryhub/client/internal/service"
 
 const scriptTemplate = `// CryHub bridge —— 由Go注入，不要在源码中手改。
-import { Call, Events } from "/wails/runtime.js";
+import { Call, Events, Window } from "/wails/runtime.js";
 
 const PKG = "__PKG__";
 
@@ -94,16 +95,59 @@ const bridge = {
   Vault: api("Vault", {
     status: "Status", create: "Create", unlock: "Unlock", lock: "Lock",
     changePassword: "ChangePassword", setAutoLock: "SetAutoLock",
+    exportBackup: "ExportBackup", importBackup: "ImportBackup",
+    listSpaces: "ListSpaces", createSpace: "CreateSpace", switchSpace: "SwitchSpace",
+    createWithOptions: "CreateWithOptions", setupDefaults: "SetupDefaults",
+    storageSettings: "StorageSettings", migrateStorage: "MigrateStorage",
   }),
   Channels: api("Channels", {
-    list: "List", create: "Create", importInvite: "ImportInvite", leave: "Leave",
+    list: "List", create: "Create", createWithNetwork: "CreateWithNetwork", createWithOptions: "CreateWithOptions", generateRSAKeys: "GenerateChatRSAKeys", importInvite: "ImportInvite", exportInvite: "ExportInvite", exportInviteFile: "ExportInviteFile", leave: "Leave",
     members: "Members", rotateKey: "RotateKey", rename: "Rename",
+    removeMember: "RemoveMember", sas: "SAS", verifySas: "VerifySAS", setWatermark: "SetWatermark",
   }),
   Messages: api("Messages", {
-    history: "History", send: "Send", recall: "Recall", markRead: "MarkRead", search: "Search",
+    history: "History", dmHistory: "DMHistory", send: "Send", sendDirect: "SendDirect",
+    sendEphemeral: "SendEphemeral", sendDirectEphemeral: "SendDirectEphemeral",
+    recall: "Recall", markRead: "MarkRead", search: "Search", searchInConversation: "SearchInConversation",
+    failed: "Failed", deleteFailed: "DeleteFailed", clearFailed: "ClearFailed",
   }),
-  Relay: api("Relay", { status: "Status", reconnect: "Reconnect" }),
+  Transfers: api("Transfers", {
+    send: "Send", sendDirect: "SendDirect", list: "List", accept: "Accept", reject: "Reject",
+    cancel: "Cancel", saveAs: "SaveAs", forward: "Forward",
+    attachments: "Attachments", allAttachments: "AllAttachments", previewContent: "PreviewContent", openLocal: "OpenLocal",
+    cleanupPreviewCache: "CleanupPreviewCache",
+  }),
+  Relay: api("Relay", {
+    status: "Status", reconnect: "Reconnect",
+    networks: "Networks", upsertNetwork: "UpsertNetwork", removeNetwork: "RemoveNetwork", switchNetwork: "SwitchNetwork",
+    testNetwork: "TestNetwork",
+  }),
+  System: api("System", {
+    clipboardCopy: "ClipboardCopy", clipboardCancel: "ClipboardCancel", clipboardState: "ClipboardState",
+    screenshotProtection: "ScreenshotProtection", setScreenshotProtection: "SetScreenshotProtection",
+    notify: "Notify", notifications: "Notifications", setNotificationsEnabled: "SetNotificationsEnabled",
+    setAttention: "SetAttention",
+    language: "Language", setLanguage: "SetLanguage",
+    pickFiles: "PickFiles", pickSaveFile: "PickSaveFile", pickDirectory: "PickDirectory",
+    savePastedImage: "SavePastedImage",
+    profile: "Profile", setProfile: "SetProfile", setChannelNickname: "SetChannelNickname",
+    checkUpdate: "CheckUpdate", downloadUpdate: "DownloadUpdate",
+    debugCiphertext: "DebugCiphertext", setDebugCiphertext: "SetDebugCiphertext",
+    autoReceiveLimit: "AutoReceiveLimit", setAutoReceiveLimit: "SetAutoReceiveLimit",
+  }),
+  PersonalFiles: api("PersonalFiles", {
+    dirs: "Dirs", createDir: "CreateDir", renameDir: "RenameDir", moveDir: "MoveDir", deleteDir: "DeleteDir",
+    listFiles: "ListFiles", uploadFiles: "UploadFiles", renameFile: "RenameFile", moveFile: "MoveFile",
+    deleteFile: "DeleteFile", previewFile: "PreviewFile", importAttachment: "ImportAttachment",
+  }),
   Events: bus,
+};
+
+// 自定义标题栏 / 锁屏使用：与 Wails 窗口 API 对齐，避免前端直接读 Wails 生成物。
+window.__CRYHUB_WINDOW__ = {
+  minimize: () => Window.Minimise(),
+  toggleMaximize: () => Window.ToggleMaximise(),
+  close: () => Window.Close(),
 };
 
 window.__CRYHUB_BRIDGE__ = bridge;

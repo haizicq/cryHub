@@ -12,6 +12,11 @@ import (
 	"cryhub/shared/crypto"
 )
 
+const (
+	testSASChannel = "ABCDEFGH12345678"
+	testSASKeyID   = uint32(0x11223344)
+)
+
 func newIdentity(t *testing.T) *crypto.Identity {
 	t.Helper()
 	master := make([]byte, 32)
@@ -202,11 +207,11 @@ func TestSASOrderIndependentAndChangesWithRoster(t *testing.T) {
 	a, b, c := newIdentity(t), newIdentity(t), newIdentity(t)
 	ma, mb, mc := memberOf(a), memberOf(b), memberOf(c)
 
-	code1, err := ComputeSAS([]SASMember{ma, mb, mc})
+	code1, err := ComputeSAS(testSASChannel, testSASKeyID, []SASMember{ma, mb, mc})
 	if err != nil {
 		t.Fatalf("sas: %v", err)
 	}
-	code2, err := ComputeSAS([]SASMember{mc, ma, mb})
+	code2, err := ComputeSAS(testSASChannel, testSASKeyID, []SASMember{mc, ma, mb})
 	if err != nil {
 		t.Fatalf("sas reordered: %v", err)
 	}
@@ -218,7 +223,7 @@ func TestSASOrderIndependentAndChangesWithRoster(t *testing.T) {
 	}
 
 	// 成员集合变化 → SAS 必然变化。
-	code3, err := ComputeSAS([]SASMember{ma, mb})
+	code3, err := ComputeSAS(testSASChannel, testSASKeyID, []SASMember{ma, mb})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +232,7 @@ func TestSASOrderIndependentAndChangesWithRoster(t *testing.T) {
 	}
 	// 公钥被替换（但 memberID 仍自洽）→ SAS 变化。
 	evil := newIdentity(t)
-	code4, err := ComputeSAS([]SASMember{
+	code4, err := ComputeSAS(testSASChannel, testSASKeyID, []SASMember{
 		ma,
 		{MemberID: crypto.MemberID(evil.Ed25519Pub), Ed25519Pub: evil.Ed25519Pub},
 		mc,
@@ -238,27 +243,130 @@ func TestSASOrderIndependentAndChangesWithRoster(t *testing.T) {
 	if code4 == code1 {
 		t.Fatal("SAS must change when a member public key changes")
 	}
+	// channelID / keyID 绑定：任一变化都改变 SAS。
+	otherChannel, err := ComputeSAS("ABCDEFGH12345679", testSASKeyID, []SASMember{ma, mb, mc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if otherChannel == code1 {
+		t.Fatal("SAS must change when channel id changes")
+	}
+	rotated, err := ComputeSAS(testSASChannel, testSASKeyID+1, []SASMember{ma, mb, mc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rotated == code1 {
+		t.Fatal("SAS must change when key id changes")
+	}
+	lower, err := ComputeSAS("abcdefgh12345678", testSASKeyID, []SASMember{ma, mb, mc})
+	if err != nil || lower != code1 {
+		t.Fatalf("lowercase channel id should normalize: %v %q", err, lower)
+	}
+	if _, err := ComputeSAS("BAD", testSASKeyID, []SASMember{ma}); !errors.Is(err, ErrInvalidMember) {
+		t.Fatalf("invalid channel err = %v", err)
+	}
+}
+
+func TestDMKeyDirectionalAndBound(t *testing.T) {
+	a, b := newIdentity(t), newIdentity(t)
+	channelKey, err := crypto.NewChannelKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const channelID = "ABCDEFGH12345678"
+	const keyID = uint32(7)
+	aID, bID := crypto.MemberID(a.Ed25519Pub), crypto.MemberID(b.Ed25519Pub)
+	// A 发送给 B：A 用 (privA,pubB,sender=A,target=B)，B 用 (privB,pubA,sender=A,target=B)。
+	abA, err := DMKey(a.X25519Priv, b.X25519Pub, channelKey, channelID, keyID, aID, bID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	abB, err := DMKey(b.X25519Priv, a.X25519Pub, channelKey, channelID, keyID, aID, bID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(abA, abB) {
+		t.Fatal("A->B DM key mismatch")
+	}
+	// 反向不同。
+	ba, err := DMKey(b.X25519Priv, a.X25519Pub, channelKey, channelID, keyID, bID, aID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(abA, ba) {
+		t.Fatal("direction must be bound in DM key")
+	}
+	// 与群消息密钥不同。
+	if bytes.Equal(abA, crypto.MsgKey(channelKey, keyID)) {
+		t.Fatal("DM key must differ from group message key")
+	}
+	// channelID / keyID / channelKey 任一变化都不同。
+	for name, args := range map[string]struct {
+		a, b []byte
+		ch   string
+		kid  uint32
+	}{
+		"channel": {a.X25519Priv, b.X25519Pub, "ABCDEFGH12345679", keyID},
+		"keyid":   {a.X25519Priv, b.X25519Pub, channelID, keyID + 1},
+	} {
+		k, err := DMKey(args.a, args.b, channelKey, args.ch, args.kid, aID, bID)
+		if err != nil || bytes.Equal(k, abA) {
+			t.Fatalf("%s change must alter DM key: %v", name, err)
+		}
+	}
+	otherKey, _ := crypto.NewChannelKey()
+	if k, err := DMKey(a.X25519Priv, b.X25519Pub, otherKey, channelID, keyID, aID, bID); err != nil || bytes.Equal(k, abA) {
+		t.Fatal("channel key change must alter DM key")
+	}
+	// 全零公钥拒绝。
+	if _, err := DMKey(a.X25519Priv, make([]byte, 32), channelKey, channelID, keyID, aID, bID); !errors.Is(err, ErrInvalidDM) {
+		t.Fatalf("zero pubkey err = %v", err)
+	}
+	if _, err := DMKey(a.X25519Priv, b.X25519Pub, channelKey, channelID, keyID, aID, aID); !errors.Is(err, ErrInvalidDM) {
+		t.Fatalf("same sender/target err = %v", err)
+	}
+}
+
+// 固定向量（与 shared/crypto 新 SAS 实现约定一致，防客户端/共享层算法漂移）。
+func TestSASFixedVectorMatchesShared(t *testing.T) {
+	a, err := crypto.DeriveIdentity(bytes.Repeat([]byte{0x11}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := crypto.DeriveIdentity(bytes.Repeat([]byte{0x22}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "1018-0873-1247-1154-1203-0732"
+	got, err := ComputeSAS("ABCDEFGH01234567", 0x01020304, []SASMember{memberOf(a), memberOf(b)})
+	if err != nil || got != want {
+		t.Fatalf("SAS fixed vector = %q err=%v, want %s", got, err, want)
+	}
+	rev, err := ComputeSAS("abcdefgh01234567", 0x01020304, []SASMember{memberOf(b), memberOf(a)})
+	if err != nil || rev != want {
+		t.Fatalf("SAS reversed/normalized vector = %q err=%v, want %s", rev, err, want)
+	}
 }
 
 func TestSASValidationAndCompare(t *testing.T) {
 	a := newIdentity(t)
-	if _, err := ComputeSAS(nil); !errors.Is(err, ErrInvalidMember) {
+	if _, err := ComputeSAS(testSASChannel, testSASKeyID, nil); !errors.Is(err, ErrInvalidMember) {
 		t.Fatalf("empty members err = %v", err)
 	}
-	if _, err := ComputeSAS([]SASMember{{MemberID: []byte{1}, Ed25519Pub: a.Ed25519Pub}}); !errors.Is(err, ErrInvalidMember) {
+	if _, err := ComputeSAS(testSASChannel, testSASKeyID, []SASMember{{MemberID: []byte{1}, Ed25519Pub: a.Ed25519Pub}}); !errors.Is(err, ErrInvalidMember) {
 		t.Fatalf("short member id err = %v", err)
 	}
 	// memberID 与公钥不匹配 → 拒绝（防身份替换）。
-	if _, err := ComputeSAS([]SASMember{{MemberID: crypto.MemberID(a.Ed25519Pub), Ed25519Pub: newIdentity(t).Ed25519Pub}}); !errors.Is(err, ErrInvalidMember) {
+	if _, err := ComputeSAS(testSASChannel, testSASKeyID, []SASMember{{MemberID: crypto.MemberID(a.Ed25519Pub), Ed25519Pub: newIdentity(t).Ed25519Pub}}); !errors.Is(err, ErrInvalidMember) {
 		t.Fatalf("identity mismatch err = %v", err)
 	}
 	// 重复成员 → 拒绝。
 	m := memberOf(a)
-	if _, err := ComputeSAS([]SASMember{m, m}); !errors.Is(err, ErrInvalidMember) {
+	if _, err := ComputeSAS(testSASChannel, testSASKeyID, []SASMember{m, m}); !errors.Is(err, ErrInvalidMember) {
 		t.Fatalf("duplicate err = %v", err)
 	}
 
-	code, _ := ComputeSAS([]SASMember{m})
+	code, _ := ComputeSAS(testSASChannel, testSASKeyID, []SASMember{m})
 	spaced := code[0:4] + " " + code[5:9] + " " + code[10:14] + " " + code[15:19] + " " + code[20:24] + " " + code[25:]
 	if !MatchSAS(code, spaced) {
 		t.Fatalf("spaced input should match: %q", spaced)

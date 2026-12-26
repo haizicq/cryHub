@@ -1,6 +1,12 @@
-/** 展示层格式化工具：纯函数，无副作用、不读全局状态。 */
+/** 展示层格式化工具：只读当前界面语言，不产生副作用。 */
+
+import { language } from '@/i18n/language';
 
 const DAY = 86_400_000;
+
+function isEnglish(): boolean {
+  return language.value === 'en';
+}
 
 function startOfDay(ts: number): number {
   const date = new Date(ts);
@@ -19,9 +25,13 @@ export function formatListTime(ts: number, now = Date.now()): string {
   const date = new Date(ts);
 
   if (target === today) return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
-  if (target === today - DAY) return `昨天 ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  if (target === today - DAY) {
+    return `${isEnglish() ? 'Yesterday' : '昨天'} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
   if (date.getFullYear() === new Date(now).getFullYear()) {
-    return `${date.getMonth() + 1}月${date.getDate()}日`;
+    return isEnglish()
+      ? `${date.getMonth() + 1}/${date.getDate()}`
+      : `${date.getMonth() + 1}月${date.getDate()}日`;
   }
   return `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()}`;
 }
@@ -38,12 +48,16 @@ export function formatDay(ts: number, now = Date.now()): string {
   const target = startOfDay(ts);
   const date = new Date(ts);
 
-  if (target === today) return '今天';
-  if (target === today - DAY) return '昨天';
+  if (target === today) return isEnglish() ? 'Today' : '今天';
+  if (target === today - DAY) return isEnglish() ? 'Yesterday' : '昨天';
   if (date.getFullYear() === new Date(now).getFullYear()) {
-    return `${date.getMonth() + 1}月${date.getDate()}日`;
+    return isEnglish()
+      ? `${date.getMonth() + 1}/${date.getDate()}`
+      : `${date.getMonth() + 1}月${date.getDate()}日`;
   }
-  return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`;
+  return isEnglish()
+    ? `${date.getMonth() + 1}/${date.getDate()}/${date.getFullYear()}`
+    : `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`;
 }
 
 /** 12.5 MB / 892 KB / 12 B */

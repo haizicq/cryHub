@@ -3,6 +3,8 @@
  * 统一图标按钮：图标 20px / stroke 1.75（docs/06 §4.3），
  * 强制 aria-label + 自绘 tooltip（docs/06 §12）。
  */
+import { useId } from 'vue';
+
 withDefaults(
   defineProps<{
     label: string;
@@ -15,6 +17,7 @@ withDefaults(
 );
 
 const emit = defineEmits<{ click: [event: MouseEvent] }>();
+const tipId = useId();
 </script>
 
 <template>
@@ -23,12 +26,15 @@ const emit = defineEmits<{ click: [event: MouseEvent] }>();
     class="icon-btn tip"
     :class="[`tone-${tone}`]"
     :aria-label="label"
+    :aria-describedby="tipId"
+    :title="tip ?? label"
     :data-tip="tip ?? label"
     :aria-pressed="pressed"
     :disabled="disabled"
     @click="emit('click', $event)"
   >
     <slot />
+    <span :id="tipId" class="sr-only" role="tooltip">{{ tip ?? label }}</span>
   </button>
 </template>
 

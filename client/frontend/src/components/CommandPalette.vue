@@ -5,6 +5,8 @@ import { computed, nextTick, ref, watch } from 'vue';
 import type { Component } from 'vue';
 
 import type { Channel, Member } from '@/bridge/types';
+import { t } from '@/i18n';
+import { useDialogFocus } from '@/utils/dialog';
 import { shortFingerprint } from '@/utils/format';
 
 const props = defineProps<{
@@ -33,12 +35,14 @@ interface PaletteItem {
 const query = ref('');
 const cursor = ref(0);
 const field = ref<HTMLInputElement | null>(null);
+const dialog = ref<HTMLElement | null>(null);
+const { onTab } = useDialogFocus(() => props.open, dialog, field);
 
 const items = computed<PaletteItem[]>(() => {
   const list: PaletteItem[] = props.channels.map((channel) => ({
     key: `channel:${channel.id}`,
     label: channel.name,
-    hint: `${channel.onlineCount}/${channel.memberCount} 人 · #${channel.keyId}`,
+    hint: t('{online}/{total} 人 · #{key}', { online: channel.onlineCount, total: channel.memberCount, key: channel.keyId }),
     icon: Hash,
     run: () => emit('selectChannel', channel.id),
   }));
@@ -46,21 +50,21 @@ const items = computed<PaletteItem[]>(() => {
   list.push(
     {
       key: 'action:reconnect',
-      label: '重新连接中继',
+      label: t('重新连接中继'),
       hint: props.relayAddr,
       icon: RefreshCw,
       run: () => emit('reconnect'),
     },
     {
       key: 'action:lock',
-      label: '立即锁定',
+      label: t('立即锁定'),
       hint: 'Ctrl+L',
       icon: Lock,
       run: () => emit('lock'),
     },
     {
       key: 'action:settings',
-      label: '打开设置',
+      label: t('打开设置'),
       hint: 'Ctrl+,',
       icon: Settings,
       run: () => emit('settings'),
@@ -140,7 +144,15 @@ function onKeydown(event: KeyboardEvent): void {
 
 <template>
   <div v-if="open" class="overlay" @click.self="emit('close')">
-    <div class="palette" role="dialog" aria-modal="true" aria-label="命令面板" @keydown="onKeydown">
+    <div
+      ref="dialog"
+      class="palette"
+      role="dialog"
+      aria-modal="true"
+      :aria-label="t('命令面板')"
+      @keydown="onKeydown"
+      @keydown.tab="onTab"
+    >
       <div class="field">
         <Search class="glyph" aria-hidden="true" />
         <input
@@ -148,8 +160,8 @@ function onKeydown(event: KeyboardEvent): void {
           v-model="query"
           class="input"
           type="text"
-          placeholder="搜索信道、成员或动作…"
-          aria-label="命令面板搜索"
+          :placeholder="t('搜索信道、成员或动作…')"
+          :aria-label="t('命令面板搜索')"
           autocomplete="off"
           spellcheck="false"
           @keydown.esc.prevent="emit('close')"
@@ -157,7 +169,7 @@ function onKeydown(event: KeyboardEvent): void {
         <kbd class="kbd">Esc</kbd>
       </div>
 
-      <ul v-if="items.length > 0" class="results" role="listbox" aria-label="可执行项">
+      <ul v-if="items.length > 0" class="results" role="listbox" :aria-label="t('可执行项')">
         <li v-for="(item, index) in items" :key="item.key">
           <button
             type="button"
@@ -180,10 +192,10 @@ function onKeydown(event: KeyboardEvent): void {
         </li>
       </ul>
 
-      <div v-else class="none">无匹配</div>
+      <div v-else class="none">{{ t('无匹配') }}</div>
 
       <div v-if="memberHits.length > 0" class="members">
-        <div class="members-title">成员</div>
+        <div class="members-title">{{ t('成员') }}</div>
         <div v-for="member in memberHits" :key="member.id" class="item member-row">
           <span class="dot" :class="member.status" aria-hidden="true" />
           <span class="label">{{ member.displayName }}</span>
@@ -195,7 +207,7 @@ function onKeydown(event: KeyboardEvent): void {
         <Wifi class="glyph" aria-hidden="true" />
         <span>{{ relayAddr }}</span>
         <span class="spacer" />
-        <span>↑↓ 选择 · Enter 执行</span>
+        <span>{{ t('↑↓ 选择 · Enter 执行') }}</span>
       </div>
     </div>
   </div>
@@ -215,11 +227,12 @@ function onKeydown(event: KeyboardEvent): void {
 }
 
 .palette {
-  width: min(560px, 90vw);
+  width: min(600px, 90vw);
   border-radius: var(--radius-card);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-  box-shadow: var(--shadow-panel);
+  background: var(--surface-3);
+  border: 1px solid var(--surface-border);
+  box-shadow: var(--shadow-panel), 0 1px 0 var(--surface-highlight) inset;
+  backdrop-filter: blur(24px) saturate(130%);
   overflow: hidden;
   animation: fade-up var(--dur-fast) var(--ease-out);
 }
@@ -227,9 +240,10 @@ function onKeydown(event: KeyboardEvent): void {
 .field {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border-bottom: 1px solid var(--border-subtle);
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--surface-border);
+  background: var(--surface-2);
 }
 
 .glyph {
@@ -257,7 +271,7 @@ function onKeydown(event: KeyboardEvent): void {
   background: var(--hover);
   color: var(--text-muted);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--fs-numeric);
 }
 
 .results {

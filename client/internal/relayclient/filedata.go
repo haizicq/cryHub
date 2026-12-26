@@ -14,7 +14,7 @@ import (
 
 // 本文件是 relayclient 与 transfer 之间的唯一接缝：
 //   - 出站：transfer 提交明文载荷，这里负责 Data 帧的加密/签名/发送（协议契约不变）；
-//   - 入站：这里按 kind 2..5 分流、验签、解密，再把明文载荷交给 transfer 状态机。
+//   - 入站：client.go 的 deliverData 统一校验/解密后，把文件类 kind 2..5 的明文载荷交给 transfer 状态机。
 //
 // 协议约束（docs/03 §3.3）：target_id 只允许 FILE_CTRL 等白名单 kind；FILE_CHUNK 不携带 target_id。
 
@@ -75,6 +75,9 @@ func (c *Client) sendFileData(kind uint32, payload []byte, targetID, msgID []byt
 	if err != nil {
 		return err
 	}
+	if len(ct) > wire.MaxFrameBytes {
+		return wire.ErrFrameTooLarge
+	}
 	sig := crypto.SignData(c.cfg.Identity.Ed25519Priv, h, ct)
 	return c.send(&wirepb.ClientFrame{Seq: c.nextSeq(), Body: &wirepb.ClientFrame_Data{Data: &wirepb.Data{
 		ChannelId:  c.cfg.ChannelID,
@@ -92,58 +95,20 @@ func (c *Client) sendFileData(kind uint32, payload []byte, targetID, msgID []byt
 // SelfMemberID 返回自身成员 ID（8B），实现 transfer.Transport。
 func (c *Client) SelfMemberID() []byte { return c.memberID }
 
-// SetInboundFileDataHandler 注册文件帧处理器；handler 在接收协程内串行调用，必须快速返回。
+// SetInboundFileDataHandler 注册文件帧处理器；handler 串行调用，必须快速返回。
+// 注册前缓存的入站文件帧（如提前到达的 FILE_OFFER）会按序回放。
 func (c *Client) SetInboundFileDataHandler(fn func(transfer.Inbound)) {
 	c.mu.Lock()
 	c.onFileData = fn
+	pending := c.pendingFile
+	c.pendingFile = nil
 	c.mu.Unlock()
-}
-
-// handleInboundFileData 尝试把一条 Data 帧当作文件帧处理；返回 true 表示已消费（无论成功/丢弃）。
-func (c *Client) handleInboundFileData(d *wirepb.Data) bool {
-	if d == nil || !isFileKind(d.Kind) {
-		return false
+	if fn == nil || len(pending) == 0 {
+		return
 	}
-	c.mu.RLock()
-	fn := c.onFileData
-	pub := c.pubs[string(d.SenderId)]
-	c.mu.RUnlock()
-	if fn == nil {
-		return true // 未接线：静默丢弃，避免落入文本消息回调
+	c.fileMu.Lock()
+	for _, in := range pending {
+		fn(in)
 	}
-	if len(d.Ciphertext) == 0 {
-		return true
-	}
-	h := crypto.DataHeader{
-		ChannelID: d.ChannelId,
-		SenderID:  d.SenderId,
-		MsgID:     d.MsgId,
-		KeyID:     d.KeyId,
-		Kind:      d.Kind,
-		TS:        d.Ts,
-		TargetID:  d.TargetId,
-	}
-	if pub != nil && len(d.Sig) > 0 && !crypto.VerifyData(pub, h, d.Ciphertext, d.Sig) {
-		c.log.Warn("file frame signature verification failed", "sender", fmt.Sprintf("%x", d.SenderId), "kind", d.Kind)
-		return true
-	}
-	key := c.keyFor(d.KeyId)
-	if key == nil {
-		return true
-	}
-	pt, err := crypto.Open(key, d.Ciphertext, crypto.DataAAD(h))
-	if err != nil {
-		c.log.Warn("file frame decrypt failed", "sender", fmt.Sprintf("%x", d.SenderId), "kind", d.Kind)
-		return true
-	}
-	fn(transfer.Inbound{
-		SenderID: d.SenderId,
-		KeyID:    d.KeyId,
-		MsgID:    d.MsgId,
-		Kind:     d.Kind,
-		TS:       d.Ts,
-		TargetID: d.TargetId,
-		Payload:  pt,
-	})
-	return true
+	c.fileMu.Unlock()
 }

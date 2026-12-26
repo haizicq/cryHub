@@ -22,20 +22,47 @@ type Channel struct {
 	Name         string
 	Role         int
 	KeyID        uint32
+	NetworkID    string
 	CreatedAt    int64
 	LastActiveAt int64
 	Unread       int
+	Muted        bool
 }
 
+// 阅后即焚状态（messages.burn_state）。
+const (
+	BurnStateNone     = 0
+	BurnStateCounting = 1
+	BurnStateBurned   = 2
+)
+
 // Message 是一条本地消息。
+// PeerID 是单聊会话对端 memberID（16 hex）；群聊/历史消息为空串。
 type Message struct {
 	MsgID    []byte
 	SenderID string
+	PeerID   string
 	KeyID    uint32
 	Kind     uint32
 	TS       int64
-	Body     []byte
-	State    int
+	// LocalTs 是本机收发时间（ms）：收到消息时为本地接收时间，自己发送时为本地发送时间；0 兼容旧数据回退 TS。
+	LocalTs int64
+	Body    []byte
+	State   int
+	// 阅后即焚元数据（旧数据默认 0=none）。
+	TTLSec       int
+	BurnState    int
+	BurnAnchorTS int64
+	BurnAt       int64
+}
+
+// BurnDue 是一条到期待销毁的阅后即焚消息定位信息。
+type BurnDue struct {
+	ChannelPK int64
+	ChannelID string
+	MsgID     []byte
+	SenderID  string
+	PeerID    string
 }
 
 // Outbox 是待发队列条目。
@@ -95,7 +122,8 @@ CREATE TABLE IF NOT EXISTS channels (
   last_active_at INTEGER NOT NULL,
   muted INTEGER NOT NULL DEFAULT 0,
   archived INTEGER NOT NULL DEFAULT 0,
-  unread INTEGER NOT NULL DEFAULT 0
+  unread INTEGER NOT NULL DEFAULT 0,
+  network_id TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS channel_keys (
   channel_pk INTEGER NOT NULL,
@@ -115,6 +143,7 @@ CREATE TABLE IF NOT EXISTS members (
   status INTEGER NOT NULL DEFAULT 0,
   first_seen INTEGER NOT NULL,
   last_seen INTEGER,
+  terminal_type TEXT NOT NULL DEFAULT 'desktop',
   PRIMARY KEY (channel_pk, member_id)
 );
 CREATE TABLE IF NOT EXISTS messages (
@@ -122,15 +151,28 @@ CREATE TABLE IF NOT EXISTS messages (
   channel_pk INTEGER NOT NULL,
   msg_id BLOB NOT NULL,
   sender_id TEXT NOT NULL,
+  peer_id TEXT NOT NULL DEFAULT '',
   key_id INTEGER NOT NULL,
   kind INTEGER NOT NULL,
   ts INTEGER NOT NULL,
+  local_ts INTEGER NOT NULL DEFAULT 0,
   body_ct BLOB NOT NULL,
   meta_ct BLOB,
   state INTEGER NOT NULL DEFAULT 0,
+  ttl_sec INTEGER NOT NULL DEFAULT 0,
+  burn_state INTEGER NOT NULL DEFAULT 0,
+  burn_anchor_ts INTEGER NOT NULL DEFAULT 0,
+  burn_at INTEGER NOT NULL DEFAULT 0,
   UNIQUE (channel_pk, msg_id)
 );
 CREATE INDEX IF NOT EXISTS idx_messages_ts ON messages (channel_pk, ts DESC, id DESC);
+CREATE TABLE IF NOT EXISTS dm_unread (
+  channel_pk INTEGER NOT NULL,
+  peer_id TEXT NOT NULL,
+  unread INTEGER NOT NULL DEFAULT 0,
+  last_read_ts INTEGER,
+  PRIMARY KEY (channel_pk, peer_id)
+);
 CREATE TABLE IF NOT EXISTS outbox (
   id INTEGER PRIMARY KEY,
   channel_pk INTEGER NOT NULL,
@@ -144,6 +186,7 @@ CREATE TABLE IF NOT EXISTS files (
   id INTEGER PRIMARY KEY,
   file_id BLOB NOT NULL,
   sender_id TEXT NOT NULL,
+  peer_id TEXT NOT NULL DEFAULT '',
   channel_pk INTEGER NOT NULL,
   blob_path TEXT NOT NULL,
   size INTEGER NOT NULL,
@@ -160,11 +203,143 @@ CREATE TABLE IF NOT EXISTS files (
 );
 CREATE INDEX IF NOT EXISTS idx_files_channel ON files (channel_pk, created_at DESC);
 CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS personal_dirs (
+  id INTEGER PRIMARY KEY,
+  dir_id TEXT NOT NULL UNIQUE,
+  parent_id TEXT,
+  name_ct BLOB NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_personal_dirs_parent ON personal_dirs (parent_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS personal_files (
+  id INTEGER PRIMARY KEY,
+  file_id TEXT NOT NULL UNIQUE,
+  dir_id TEXT,
+  blob_path TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  chunks INTEGER NOT NULL,
+  name_ct BLOB NOT NULL,
+  mime_ct BLOB,
+  blake3 BLOB NOT NULL,
+  state INTEGER NOT NULL DEFAULT 1,
+  source_kind INTEGER NOT NULL DEFAULT 0,
+  source_channel_id TEXT,
+  source_peer_id TEXT,
+  source_message_id TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_personal_files_dir ON personal_files (dir_id, created_at DESC);
 PRAGMA user_version=1;`)
 	if err != nil {
 		return err
 	}
+	// 兼容旧库：messages 可能缺少 peer_id 列（群聊/旧消息默认空串）。
+	hasPeer, err := s.hasColumn("messages", "peer_id")
+	if err != nil {
+		return err
+	}
+	if !hasPeer {
+		if _, err := s.db.Exec(`ALTER TABLE messages ADD COLUMN peer_id TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages (channel_pk, peer_id, ts DESC, id DESC)`); err != nil {
+		return err
+	}
+	// 兼容旧库：messages 可能缺少 local_ts 列（本机收发时间；旧记录 0 时回退 ts）。
+	hasLocalTS, err := s.hasColumn("messages", "local_ts")
+	if err != nil {
+		return err
+	}
+	if !hasLocalTS {
+		if _, err := s.db.Exec(`ALTER TABLE messages ADD COLUMN local_ts INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_messages_local_ts ON messages (channel_pk, peer_id, local_ts DESC, id DESC)`); err != nil {
+		return err
+	}
+	// 兼容旧库：messages 增加阅后即焚元数据列（旧记录默认 none/0）。
+	for _, col := range []struct {
+		name string
+		ddl  string
+	}{
+		{"ttl_sec", `ALTER TABLE messages ADD COLUMN ttl_sec INTEGER NOT NULL DEFAULT 0`},
+		{"burn_state", `ALTER TABLE messages ADD COLUMN burn_state INTEGER NOT NULL DEFAULT 0`},
+		{"burn_anchor_ts", `ALTER TABLE messages ADD COLUMN burn_anchor_ts INTEGER NOT NULL DEFAULT 0`},
+		{"burn_at", `ALTER TABLE messages ADD COLUMN burn_at INTEGER NOT NULL DEFAULT 0`},
+	} {
+		has, herr := s.hasColumn("messages", col.name)
+		if herr != nil {
+			return herr
+		}
+		if !has {
+			if _, aerr := s.db.Exec(col.ddl); aerr != nil {
+				return aerr
+			}
+		}
+	}
+	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_messages_burn ON messages (burn_state, burn_at)`); err != nil {
+		return err
+	}
+	// 兼容旧库：files 可能缺少 peer_id 列（群聊/旧文件默认空串）。
+	hasFilePeer, err := s.hasColumn("files", "peer_id")
+	if err != nil {
+		return err
+	}
+	if !hasFilePeer {
+		if _, err := s.db.Exec(`ALTER TABLE files ADD COLUMN peer_id TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	// 兼容旧库：channels 可能缺少 network_id 列（信道绑定的网络 ID）。
+	hasNetwork, err := s.hasColumn("channels", "network_id")
+	if err != nil {
+		return err
+	}
+	if !hasNetwork {
+		if _, err := s.db.Exec(`ALTER TABLE channels ADD COLUMN network_id TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	// 兼容旧库：members 可能缺少 terminal_type 列（历史成员默认 desktop）。
+	hasTerminal, err := s.hasColumn("members", "terminal_type")
+	if err != nil {
+		return err
+	}
+	if !hasTerminal {
+		if _, err := s.db.Exec(`ALTER TABLE members ADD COLUMN terminal_type TEXT NOT NULL DEFAULT 'desktop'`); err != nil {
+			return err
+		}
+	}
 	return s.db.QueryRow(`PRAGMA user_version`).Scan(new(int))
+}
+
+func (s *Store) hasColumn(table, column string) (bool, error) {
+	rows, err := s.db.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			cid       int
+			name      string
+			ctype     string
+			notNull   int
+			dfltValue any
+			pk        int
+		)
+		if err := rows.Scan(&cid, &name, &ctype, &notNull, &dfltValue, &pk); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 // Close 关闭库并清零 storeKey。
@@ -209,10 +384,10 @@ func (s *Store) PutChannel(ch Channel) (int64, error) {
 	if ch.LastActiveAt == 0 {
 		ch.LastActiveAt = now
 	}
-	_, err = s.db.Exec(`INSERT INTO channels(channel_id,name_ct,role,key_id,created_at,last_active_at,unread)
-		VALUES(?,?,?,?,?,?,?)
-		ON CONFLICT(channel_id) DO UPDATE SET name_ct=excluded.name_ct, key_id=excluded.key_id, last_active_at=excluded.last_active_at`,
-		ch.ID, nameCT, ch.Role, ch.KeyID, ch.CreatedAt, ch.LastActiveAt, ch.Unread)
+	_, err = s.db.Exec(`INSERT INTO channels(channel_id,name_ct,role,key_id,network_id,created_at,last_active_at,unread)
+		VALUES(?,?,?,?,?,?,?,?)
+		ON CONFLICT(channel_id) DO UPDATE SET name_ct=excluded.name_ct, key_id=excluded.key_id, network_id=excluded.network_id, last_active_at=excluded.last_active_at`,
+		ch.ID, nameCT, ch.Role, ch.KeyID, ch.NetworkID, ch.CreatedAt, ch.LastActiveAt, ch.Unread)
 	if err != nil {
 		return 0, err
 	}
@@ -225,10 +400,10 @@ func (s *Store) PutChannel(ch Channel) (int64, error) {
 
 // GetChannel 按 channelID 读取。
 func (s *Store) GetChannel(channelID string) (*Channel, error) {
-	row := s.db.QueryRow(`SELECT id,channel_id,name_ct,role,key_id,created_at,last_active_at,unread FROM channels WHERE channel_id=?`, channelID)
+	row := s.db.QueryRow(`SELECT id,channel_id,name_ct,role,key_id,network_id,created_at,last_active_at,unread,muted FROM channels WHERE channel_id=?`, channelID)
 	var ch Channel
 	var nameCT []byte
-	if err := row.Scan(&ch.PK, &ch.ID, &nameCT, &ch.Role, &ch.KeyID, &ch.CreatedAt, &ch.LastActiveAt, &ch.Unread); err != nil {
+	if err := row.Scan(&ch.PK, &ch.ID, &nameCT, &ch.Role, &ch.KeyID, &ch.NetworkID, &ch.CreatedAt, &ch.LastActiveAt, &ch.Unread, &ch.Muted); err != nil {
 		return nil, err
 	}
 	name, err := s.open("channels", []byte(ch.ID), nameCT)
@@ -267,23 +442,24 @@ func (s *Store) GetChannelKey(channelPK int64, keyID uint32) ([]byte, error) {
 
 // InsertMessage 写入一条消息；重复 (channel_pk,msg_id) 忽略。
 func (s *Store) InsertMessage(channelPK int64, m Message) error {
-	rowKey := append([]byte(fmt.Sprintf("%d:", channelPK)), m.MsgID...)
-	bodyCT, err := s.seal("messages", rowKey, m.Body)
-	if err != nil {
-		return err
-	}
-	_, err = s.db.Exec(`INSERT OR IGNORE INTO messages(channel_pk,msg_id,sender_id,key_id,kind,ts,body_ct,state)
-		VALUES(?,?,?,?,?,?,?,?)`, channelPK, m.MsgID, m.SenderID, m.KeyID, m.Kind, m.TS, bodyCT, m.State)
+	_, err := s.InsertMessageIfNew(channelPK, m)
 	return err
 }
 
-// ListMessages 按时间倒序读取最近 limit 条（调用方自行反转）。
+// ListMessages 按时间倒序读取群聊（peer_id=”）最近 limit 条（调用方自行反转）。
 func (s *Store) ListMessages(channelPK int64, limit int) ([]Message, error) {
-	if limit <= 0 {
-		limit = 200
-	}
-	rows, err := s.db.Query(`SELECT msg_id,sender_id,key_id,kind,ts,body_ct,state FROM messages
-		WHERE channel_pk=? ORDER BY ts DESC, id DESC LIMIT ?`, channelPK, limit)
+	return s.listMessages(channelPK, "", limit)
+}
+
+// ListDMMessages 按时间倒序读取与 peerID 的单聊最近 limit 条（调用方自行反转）。
+func (s *Store) ListDMMessages(channelPK int64, peerID string, limit int) ([]Message, error) {
+	return s.listMessages(channelPK, peerID, limit)
+}
+
+// ListMessagesByState 按时间倒序读取指定状态的全部消息（不限群聊/单聊，用于发送失败列表）。
+func (s *Store) ListMessagesByState(channelPK int64, state int) ([]Message, error) {
+	rows, err := s.db.Query(`SELECT msg_id,sender_id,peer_id,key_id,kind,ts,local_ts,body_ct,state,ttl_sec,burn_state,burn_anchor_ts,burn_at FROM messages
+		WHERE channel_pk=? AND state=? ORDER BY (CASE WHEN local_ts>0 THEN local_ts ELSE ts END) DESC, id DESC`, channelPK, state)
 	if err != nil {
 		return nil, err
 	}
@@ -292,7 +468,35 @@ func (s *Store) ListMessages(channelPK int64, limit int) ([]Message, error) {
 	for rows.Next() {
 		var m Message
 		var bodyCT []byte
-		if err := rows.Scan(&m.MsgID, &m.SenderID, &m.KeyID, &m.Kind, &m.TS, &bodyCT, &m.State); err != nil {
+		if err := rows.Scan(&m.MsgID, &m.SenderID, &m.PeerID, &m.KeyID, &m.Kind, &m.TS, &m.LocalTs, &bodyCT, &m.State, &m.TTLSec, &m.BurnState, &m.BurnAnchorTS, &m.BurnAt); err != nil {
+			return nil, err
+		}
+		rowKey := append([]byte(fmt.Sprintf("%d:", channelPK)), m.MsgID...)
+		body, err := s.open("messages", rowKey, bodyCT)
+		if err != nil {
+			continue
+		}
+		m.Body = body
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) listMessages(channelPK int64, peerID string, limit int) ([]Message, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	rows, err := s.db.Query(`SELECT msg_id,sender_id,peer_id,key_id,kind,ts,local_ts,body_ct,state,ttl_sec,burn_state,burn_anchor_ts,burn_at FROM messages
+		WHERE channel_pk=? AND peer_id=? ORDER BY (CASE WHEN local_ts>0 THEN local_ts ELSE ts END) DESC, id DESC LIMIT ?`, channelPK, peerID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Message
+	for rows.Next() {
+		var m Message
+		var bodyCT []byte
+		if err := rows.Scan(&m.MsgID, &m.SenderID, &m.PeerID, &m.KeyID, &m.Kind, &m.TS, &m.LocalTs, &bodyCT, &m.State, &m.TTLSec, &m.BurnState, &m.BurnAnchorTS, &m.BurnAt); err != nil {
 			return nil, err
 		}
 		rowKey := append([]byte(fmt.Sprintf("%d:", channelPK)), m.MsgID...)
@@ -335,6 +539,26 @@ func (s *Store) ListOutbox() ([]Outbox, error) {
 func (s *Store) DeleteOutbox(id int64) error {
 	_, err := s.db.Exec(`DELETE FROM outbox WHERE id=?`, id)
 	return err
+}
+
+// DeleteMessageByState 按状态删除单条消息（失败消息清理使用；不影响其他状态）。
+func (s *Store) DeleteMessageByState(channelPK int64, msgID []byte, state int) (int64, error) {
+	res, err := s.db.Exec(`DELETE FROM messages WHERE channel_pk=? AND msg_id=? AND state=?`, channelPK, msgID, state)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
+// DeleteMessagesByState 删除某信道下指定状态的全部消息。
+func (s *Store) DeleteMessagesByState(channelPK int64, state int) (int64, error) {
+	res, err := s.db.Exec(`DELETE FROM messages WHERE channel_pk=? AND state=?`, channelPK, state)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
 }
 
 // CountMessages 返回消息数量（测试/统计）。

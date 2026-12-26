@@ -33,7 +33,13 @@ export const ERROR_CODES = {
 
 export type WireErrorCode = keyof typeof ERROR_CODES;
 
-const ERROR_NAME_SET: ReadonlySet<string> = new Set<string>(Object.values(ERROR_CODES));
+/** 2.1 增补：仅本地 DTO 使用的错误码名（无对应线上 wire 码）。 */
+export const LOCAL_ERROR_CODES = ['SAS_NOT_READY', 'TARGET_OFFLINE'] as const;
+
+const ERROR_NAME_SET: ReadonlySet<string> = new Set<string>([
+  ...Object.values(ERROR_CODES),
+  ...LOCAL_ERROR_CODES,
+]);
 
 /**
  * 客户端行为 → 是否值得原地重试（仅表达「同一操作重试是否有意义」）。

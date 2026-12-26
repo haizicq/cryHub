@@ -3,6 +3,7 @@ package security
 import (
 	"bytes"
 	"crypto/subtle"
+	"encoding/binary"
 	"encoding/hex"
 	"sort"
 	"strings"
@@ -10,12 +11,15 @@ import (
 	"time"
 
 	"cryhub/shared/crypto"
+	"cryhub/shared/wire"
 )
 
 // SASState 是 SAS 核对状态（docs/09 DTO 取值）。
 type SASState string
 
 const (
+	// SASWaiting 表示会话/roster/成员公钥尚未收敛（或仅自己一人），暂不可核对。
+	SASWaiting SASState = "waiting"
 	// SASUnverified 表示尚未人工核对，或成员/密钥已变化需要重新核对。
 	SASUnverified SASState = "unverified"
 	// SASVerified 表示当前成员集合与密钥版本的 SAS 已核对一致。
@@ -23,6 +27,9 @@ const (
 	// SASConflict 表示核对不一致，可能存在中间人或成员公钥被替换。
 	SASConflict SASState = "conflict"
 )
+
+// MaxSASMembers 是 SAS 规范输入中成员数上限（与线上协议成员上限一致）。
+const MaxSASMembers = 128
 
 // SASMember 是参与 SAS 计算的成员（MemberID = BLAKE3(Ed25519Pub)[:8]）。
 type SASMember struct {
@@ -78,48 +85,72 @@ func MatchSAS(expected, provided string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
-// ComputeSAS 计算全体成员的 6 组短认证串。
+// ComputeSAS 计算绑定信道、密钥版本与全体成员的 6 组短认证串。
 //
-// 成员按 MemberID 字节序排序后拼接，因此两端输入顺序不同也得到同一结果；
-// 成员变动（增删或公钥替换）必然改变 SAS。算法复用 shared/crypto.SAS。
-func ComputeSAS(members []SASMember) (string, error) {
-	if _, err := sasDigest(members); err != nil {
+// 规范输入（全部大端、固定长度，与 shared/crypto 的 SAS 算法逐字节一致）：
+//
+//	BLAKE3("cryhub/v1/sas" || channelID(16) || keyID(4) || len(1) ||
+//	       对按 MemberID 升序的每个成员: memberID(8) || ed25519Pub(32))
+//
+// 成员输入顺序无关；channelID、keyID、成员增删或公钥变化都会改变结果。
+func ComputeSAS(channelID string, keyID uint32, members []SASMember) (string, error) {
+	digest, _, err := canonicalSAS(channelID, keyID, members)
+	if err != nil {
 		return "", err
 	}
-	raw := make([]crypto.SASMember, 0, len(members))
-	for _, m := range members {
-		raw = append(raw, crypto.SASMember{MemberID: m.MemberID, Ed25519Pub: m.Ed25519Pub})
+	groups := make([]string, 6)
+	for i := 0; i < 6; i++ {
+		v := binary.BigEndian.Uint16(digest[i*2 : i*2+2])
+		groups[i] = pad4(int(v % 2048))
 	}
-	return crypto.SAS(raw), nil
+	return strings.Join(groups, "-"), nil
 }
 
-func sasDigest(members []SASMember) ([]byte, error) {
-	if len(members) == 0 {
-		return nil, ErrInvalidMember
+func pad4(v int) string {
+	const digits = "0123456789"
+	out := [4]byte{'0', '0', '0', '0'}
+	for i := 3; i >= 0 && v > 0; i-- {
+		out[i] = digits[v%10]
+		v /= 10
+	}
+	return string(out[:])
+}
+
+// canonicalSAS 校验并构造规范输入，返回摘要与按 MemberID 排序后的成员。
+func canonicalSAS(channelID string, keyID uint32, members []SASMember) ([]byte, []SASMember, error) {
+	norm := strings.ToUpper(strings.TrimSpace(channelID))
+	if !wire.ValidChannelID(norm) {
+		return nil, nil, ErrInvalidMember
+	}
+	if len(members) == 0 || len(members) > MaxSASMembers {
+		return nil, nil, ErrInvalidMember
 	}
 	sorted := append([]SASMember(nil), members...)
 	seen := make(map[string]bool, len(sorted))
 	for _, m := range sorted {
 		if len(m.MemberID) != 8 || len(m.Ed25519Pub) != 32 {
-			return nil, ErrInvalidMember
+			return nil, nil, ErrInvalidMember
 		}
 		if subtle.ConstantTimeCompare(crypto.MemberID(m.Ed25519Pub), m.MemberID) != 1 {
-			return nil, ErrInvalidMember
+			return nil, nil, ErrInvalidMember
 		}
 		id := hex.EncodeToString(m.MemberID)
 		if seen[id] {
-			return nil, ErrInvalidMember
+			return nil, nil, ErrInvalidMember
 		}
 		seen[id] = true
 	}
 	sort.Slice(sorted, func(i, j int) bool {
 		return bytes.Compare(sorted[i].MemberID, sorted[j].MemberID) < 0
 	})
-	parts := [][]byte{[]byte(crypto.DomainSAS)}
+	var keyBuf [4]byte
+	binary.BigEndian.PutUint32(keyBuf[:], keyID)
+	parts := make([][]byte, 0, 4+2*len(sorted))
+	parts = append(parts, []byte(crypto.DomainSAS), []byte(norm), keyBuf[:], []byte{byte(len(sorted))})
 	for _, m := range sorted {
 		parts = append(parts, m.MemberID, m.Ed25519Pub)
 	}
-	return crypto.B3(parts...), nil
+	return crypto.B3(parts...), sorted, nil
 }
 
 type sasRecord struct {
@@ -128,7 +159,7 @@ type sasRecord struct {
 }
 
 // Registry 保存各信道的 SAS 核对状态（仅内存，锁定/退出即清空）。
-// 状态与成员集合/密钥版本的摘要绑定：成员或 keyID 变化后自动回到 unverified。
+// 状态与 channelID/keyID/成员集合摘要绑定：任一变化后自动失效。
 type Registry struct {
 	mu     sync.Mutex
 	states map[string]sasRecord
@@ -144,30 +175,40 @@ func NewRegistry(now func() time.Time) *Registry {
 }
 
 func (r *Registry) challengeLocked(channelID string, keyID uint32, members []SASMember) (sasRecord, error) {
-	code, err := ComputeSAS(members)
+	digest, sorted, err := canonicalSAS(channelID, keyID, members)
 	if err != nil {
 		return sasRecord{}, err
 	}
-	digest, err := sasDigest(members)
-	if err != nil {
-		return sasRecord{}, err
+	norm := strings.ToUpper(strings.TrimSpace(channelID))
+	rec := sasRecord{
+		verification: SASVerification{
+			ChannelID:   norm,
+			State:       SASUnverified,
+			KeyID:       keyID,
+			MemberCount: len(sorted),
+		},
+		digest: digest,
 	}
-	v := SASVerification{
-		ChannelID:   channelID,
-		Code:        code,
-		State:       SASUnverified,
-		KeyID:       keyID,
-		MemberCount: len(members),
-	}
-	if prev, ok := r.states[channelID]; ok &&
+	rec.verification.Code = codeFromDigest(digest)
+	if prev, ok := r.states[norm]; ok &&
 		prev.verification.KeyID == keyID &&
 		subtle.ConstantTimeCompare(prev.digest, digest) == 1 {
-		// 成员与密钥未变：保留已有核对结果（verified / conflict）。
-		return prev, nil
+		// 信道/密钥/成员均未变：保留已有核对结果（verified / conflict）。
+		if prev.verification.State == SASVerified || prev.verification.State == SASConflict {
+			return prev, nil
+		}
 	}
-	rec := sasRecord{verification: v, digest: digest}
-	r.states[channelID] = rec
+	r.states[norm] = rec
 	return rec, nil
+}
+
+func codeFromDigest(digest []byte) string {
+	groups := make([]string, 6)
+	for i := 0; i < 6; i++ {
+		v := binary.BigEndian.Uint16(digest[i*2 : i*2+2])
+		groups[i] = pad4(int(v % 2048))
+	}
+	return strings.Join(groups, "-")
 }
 
 // Challenge 返回当前成员集合的 SAS 与核对状态，不改变已核对结果（除非成员/密钥变化）。
@@ -179,6 +220,26 @@ func (r *Registry) Challenge(channelID string, keyID uint32, members []SASMember
 		return SASVerification{}, err
 	}
 	return rec.verification, nil
+}
+
+// MarkConflict 把当前输入的 SAS 状态置为 conflict（例如检测到成员公钥变化）。
+func (r *Registry) MarkConflict(channelID string, keyID uint32, members []SASMember) (SASVerification, error) {
+	digest, sorted, err := canonicalSAS(channelID, keyID, members)
+	if err != nil {
+		return SASVerification{}, err
+	}
+	norm := strings.ToUpper(strings.TrimSpace(channelID))
+	v := SASVerification{
+		ChannelID:   norm,
+		Code:        codeFromDigest(digest),
+		State:       SASConflict,
+		KeyID:       keyID,
+		MemberCount: len(sorted),
+	}
+	r.mu.Lock()
+	r.states[norm] = sasRecord{verification: v, digest: digest}
+	r.mu.Unlock()
+	return v, nil
 }
 
 // Verify 核对用户输入的 SAS。
@@ -199,13 +260,13 @@ func (r *Registry) Verify(channelID string, keyID uint32, members []SASMember, p
 		v.State = SASVerified
 		v.VerifiedAt = r.now().UnixMilli()
 		rec.verification = v
-		r.states[channelID] = rec
+		r.states[v.ChannelID] = rec
 		return v, true, nil
 	}
 	v.State = SASConflict
 	v.VerifiedAt = 0
 	rec.verification = v
-	r.states[channelID] = rec
+	r.states[v.ChannelID] = rec
 	return v, false, nil
 }
 
@@ -213,14 +274,14 @@ func (r *Registry) Verify(channelID string, keyID uint32, members []SASMember, p
 func (r *Registry) Get(channelID string) (SASVerification, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	rec, ok := r.states[channelID]
+	rec, ok := r.states[strings.ToUpper(strings.TrimSpace(channelID))]
 	return rec.verification, ok
 }
 
-// Reset 清除某信道的核对状态（成员被移除/信道退出）。
+// Reset 清除某信道的核对状态（成员被移除/信道退出/成员集合变化）。
 func (r *Registry) Reset(channelID string) {
 	r.mu.Lock()
-	delete(r.states, channelID)
+	delete(r.states, strings.ToUpper(strings.TrimSpace(channelID)))
 	r.mu.Unlock()
 }
 

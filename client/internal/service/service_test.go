@@ -73,20 +73,44 @@ func (s *fakeSession) count() int {
 }
 
 type fakeDialer struct {
-	mu       sync.Mutex
-	sessions []*fakeSession
-	err      error
-	memberID []byte
+	mu         sync.Mutex
+	sessions   []*fakeSession
+	err        error
+	memberID   []byte
+	lastConfig DialConfig
+	rosterPeer bool // 为 true 时在 Dial 中回调“自己 + 1 个在线 peer”
+	roster     []RosterMember
 }
 
 func (d *fakeDialer) Dial(_ context.Context, cfg DialConfig) (Session, error) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	if d.err != nil {
-		return nil, d.err
+		err := d.err
+		d.mu.Unlock()
+		return nil, err
 	}
 	s := &fakeSession{memberID: crypto.MemberID(cfg.Identity.Ed25519Pub)}
 	d.sessions = append(d.sessions, s)
+	d.lastConfig = cfg
+	withRoster := d.rosterPeer
+	custom := append([]RosterMember(nil), d.roster...)
+	d.mu.Unlock()
+	if len(custom) > 0 && cfg.OnRoster != nil {
+		cfg.OnRoster(custom)
+	} else if withRoster && cfg.OnRoster != nil {
+		selfID := crypto.MemberID(cfg.Identity.Ed25519Pub)
+		selfPub := append([]byte(nil), cfg.Identity.Ed25519Pub...)
+		// 有效绑定的在线 peer 身份（MemberID == BLAKE3(Ed25519Pub)[:8]）。
+		master := make([]byte, 32)
+		for i := range master {
+			master[i] = 0x42
+		}
+		peer, _ := crypto.DeriveIdentity(master)
+		cfg.OnRoster([]RosterMember{
+			{MemberID: selfID, Ed25519Pub: selfPub, X25519Pub: append([]byte(nil), cfg.Identity.X25519Pub...), Status: 1},
+			{MemberID: crypto.MemberID(peer.Ed25519Pub), Ed25519Pub: peer.Ed25519Pub, X25519Pub: peer.X25519Pub, Status: 1},
+		})
+	}
 	return s, nil
 }
 
@@ -124,13 +148,14 @@ func newTestEnvWith(t *testing.T, mutate func(*Options)) *testEnv {
 	dialer := &fakeDialer{}
 	bus := NewBus()
 	opts := Options{
-		Dir:            t.TempDir(),
-		Version:        "test",
-		RelayAddr:      "127.0.0.1:1",
-		Bus:            bus,
-		Dialer:         dialer,
-		OutboxInterval: 10 * time.Millisecond,
-		DialTimeout:    time.Second,
+		Dir:             t.TempDir(),
+		Version:         "test",
+		RelayAddr:       "127.0.0.1:1",
+		Bus:             bus,
+		Dialer:          dialer,
+		OutboxInterval:  10 * time.Millisecond,
+		DialTimeout:     time.Second,
+		DisableAutoDial: true,
 	}
 	if mutate != nil {
 		mutate(&opts)
@@ -151,7 +176,7 @@ func newTestEnvWith(t *testing.T, mutate func(*Options)) *testEnv {
 
 func (e *testEnv) createVault(t *testing.T) {
 	t.Helper()
-	state, err := e.core.Create(strongPassword)
+	state, err := e.core.Create(strongPassword, "测试提示词")
 	if err != nil {
 		t.Fatalf("create vault: %v", err)
 	}

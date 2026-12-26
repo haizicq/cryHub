@@ -53,4 +53,4 @@ func (c *Client) KeyID() uint32 { return c.cfg.KeyID }
 // ChannelID 返回当前会话绑定的信道 ID。
 func (c *Client) ChannelID() string { return c.cfg.ChannelID }
 
-func validKind(kind uint32) bool { return kind >= wire.KindText && kind <= wire.KindChannelMeta }
+func validKind(kind uint32) bool { return kind >= wire.KindText && kind <= kindMax }

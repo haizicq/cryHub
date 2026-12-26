@@ -14,14 +14,14 @@ func TestVaultLifecycle(t *testing.T) {
 	if got := core.State().State; got != StateUninitialized {
 		t.Fatalf("initial state = %q", got)
 	}
-	if _, err := core.Create("password123"); err == nil {
+	if _, err := core.Create("password123", "测试提示词"); err == nil {
 		t.Fatal("weak password must be rejected")
 	}
 	if got := core.State().State; got != StateUninitialized {
 		t.Fatalf("weak create changed state: %q", got)
 	}
 
-	state, err := core.Create(strongPassword)
+	state, err := core.Create(strongPassword, "测试提示词")
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -80,11 +80,25 @@ func TestAutoLockOnIdle(t *testing.T) {
 
 	env.core.locker.start(80 * time.Millisecond)
 	waitFor(t, 3*time.Second, func() bool {
-		return env.core.State().State == StateLocked
-	}, "vault should auto-lock when idle")
+		return env.core.State().SoftLocked
+	}, "vault should soft-lock screen when idle")
 
-	if env.core.vault != nil || env.core.st != nil {
-		t.Fatal("auto lock must clear vault/store handles")
+	// 自动锁屏保持连接与本地库可用，不清理 vault/store。
+	if env.core.vault == nil || env.core.st == nil {
+		t.Fatal("soft lock must keep vault/store handles for receiving messages")
+	}
+	if got := env.core.State().State; got != StateUnlocked {
+		t.Fatalf("soft lock state = %q, want unlocked for background receive", got)
+	}
+	state, err := env.core.Unlock(strongPassword)
+	if err != nil {
+		t.Fatalf("unlock soft lock: %v", err)
+	}
+	if state.State != StateUnlocked || state.SoftLocked {
+		t.Fatalf("after unlock state = %+v", state)
+	}
+	if env.core.vault == nil || env.core.st == nil {
+		t.Fatal("unlock after soft lock must keep existing handles without reconnect")
 	}
 }
 
@@ -96,12 +110,12 @@ func TestAutoLockTouchResets(t *testing.T) {
 	time.Sleep(80 * time.Millisecond)
 	env.core.Touch()
 	time.Sleep(150 * time.Millisecond)
-	if got := env.core.State().State; got != StateUnlocked {
-		t.Fatalf("touch should postpone lock, state=%q", got)
+	if got := env.core.State().SoftLocked; got {
+		t.Fatalf("touch should postpone lock, softLocked=%v", got)
 	}
 	waitFor(t, 3*time.Second, func() bool {
-		return env.core.State().State == StateLocked
-	}, "vault should lock after idle window")
+		return env.core.State().SoftLocked
+	}, "vault should soft-lock after idle window")
 }
 
 func TestPasswordPolicy(t *testing.T) {

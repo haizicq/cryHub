@@ -3,6 +3,7 @@ package crypto
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -97,33 +98,108 @@ type SASMember struct {
 	Ed25519Pub []byte
 }
 
-// SAS 计算 6 组 4 位十进制短认证串，成员顺序不影响结果。
-// 词表映射为 P2；本期输出数字串，格式与文档一致：6 组 × 0..2047。
-func SAS(members []SASMember) string {
+// normalizeChannelID 校验并归一化 16 字符 Crockford Base32 channelID（大写）。
+func normalizeChannelID(channelID string) (string, error) {
+	if len(channelID) != 16 {
+		return "", fmt.Errorf("%w: channel id must be 16 characters", ErrInvalidInput)
+	}
+	upper := strings.ToUpper(channelID)
+	for _, r := range upper {
+		switch {
+		case r >= '0' && r <= '9':
+		case r >= 'A' && r <= 'H':
+		case r >= 'J' && r <= 'K':
+		case r >= 'M' && r <= 'N':
+		case r >= 'P' && r <= 'T':
+		case r >= 'V' && r <= 'Z':
+		default:
+			return "", fmt.Errorf("%w: invalid channel id character %q", ErrInvalidInput, r)
+		}
+	}
+	return upper, nil
+}
+
+// maxSASMembers 与协议每信道成员上限一致。
+const maxSASMembers = 128
+
+// SASDigest 计算绑定 channelID + keyID + 排序成员集合的 SAS 规范摘要。
+//
+// 规范输入（全部大端、固定长度、无歧义）：
+//
+//	"cryhub/v1/sas" || channelID(16B ASCII 大写) || keyID(4B BE) || uint8(len(members))
+//	|| 对按 MemberID 8B 字节序升序排列的每个成员：memberID(8B) || ed25519Pub(32B)
+//
+// 空成员、非法 channelID、成员长度/绑定关系非法、重复 MemberID 均返回 ErrInvalidMember。
+func SASDigest(channelID string, keyID uint32, members []SASMember) ([]byte, error) {
+	ch, err := normalizeChannelID(channelID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidMember, err)
+	}
+	if len(members) == 0 || len(members) > maxSASMembers {
+		return nil, ErrInvalidMember
+	}
 	sorted := append([]SASMember(nil), members...)
+	seen := make(map[string]struct{}, len(sorted))
+	for _, m := range sorted {
+		if len(m.MemberID) != 8 || len(m.Ed25519Pub) != 32 {
+			return nil, ErrInvalidMember
+		}
+		if subtle.ConstantTimeCompare(MemberID(m.Ed25519Pub), m.MemberID) != 1 {
+			return nil, ErrInvalidMember
+		}
+		key := string(m.MemberID)
+		if _, dup := seen[key]; dup {
+			return nil, ErrInvalidMember
+		}
+		seen[key] = struct{}{}
+	}
 	sort.Slice(sorted, func(i, j int) bool {
 		return bytes.Compare(sorted[i].MemberID, sorted[j].MemberID) < 0
 	})
-	parts := [][]byte{[]byte(DomainSAS)}
+	var b4 [4]byte
+	binary.BigEndian.PutUint32(b4[:], keyID)
+	parts := make([][]byte, 0, 4+2*len(sorted))
+	parts = append(parts, []byte(DomainSAS), []byte(ch), b4[:], []byte{byte(len(sorted))})
 	for _, m := range sorted {
 		parts = append(parts, m.MemberID, m.Ed25519Pub)
 	}
-	d := B3(parts...)
+	return B3(parts...), nil
+}
+
+// SAS 计算绑定 channelID + keyID + 成员集合的 6 组 4 位十进制短认证串，成员输入顺序不影响结果。
+// 输入非法或成员为空返回错误，不输出部分码。
+func SAS(channelID string, keyID uint32, members []SASMember) (string, error) {
+	d, err := SASDigest(channelID, keyID, members)
+	if err != nil {
+		return "", err
+	}
 	groups := make([]string, 6)
 	for i := 0; i < 6; i++ {
 		v := binary.BigEndian.Uint16(d[i*2 : i*2+2])
 		groups[i] = fmt.Sprintf("%04d", v%2048)
 	}
-	return strings.Join(groups, "-")
+	return strings.Join(groups, "-"), nil
+}
+
+// InviteNetwork 是信道绑定的网络配置随邀请导出的公开连接信息（不含任何密钥）。
+// 旧版邀请没有该字段时仍可导入，由客户端回退到 relay 地址生成网络配置。
+type InviteNetwork struct {
+	Name       string `json:"name,omitempty"`
+	Host       string `json:"host"`
+	Port       int    `json:"port"`
+	Insecure   bool   `json:"insecure"`
+	ServerName string `json:"server_name,omitempty"`
+	TLSCAFile  string `json:"tls_ca_file,omitempty"`
 }
 
 // Invite 是信道邀请包（链接 / .cryhub 文件 / 二维码同源）。
 type Invite struct {
-	RelayAddr        string `json:"relay"`
-	ChannelID        string `json:"channel_id"`
-	ChannelKey       []byte `json:"channel_key"`
-	ExpiresAt        int64  `json:"expires_at"`
-	OwnerFingerprint string `json:"owner_fp"`
+	RelayAddr        string         `json:"relay"`
+	ChannelID        string         `json:"channel_id"`
+	ChannelKey       []byte         `json:"channel_key"`
+	ExpiresAt        int64          `json:"expires_at"`
+	OwnerFingerprint string         `json:"owner_fp"`
+	Network          *InviteNetwork `json:"network,omitempty"`
 }
 
 const inviteFileMagic = "CRYHUB-INVITE\n"
@@ -144,6 +220,15 @@ func (inv Invite) Validate() error {
 	}
 	if inv.ExpiresAt > 0 && time.Now().Unix() > inv.ExpiresAt {
 		return errors.New("crypto: invite expired")
+	}
+	if inv.Network != nil {
+		n := inv.Network
+		if strings.TrimSpace(n.Host) == "" || n.Port < 1 || n.Port > 65535 {
+			return errors.New("crypto: invite network address invalid")
+		}
+		if !n.Insecure && strings.TrimSpace(n.TLSCAFile) == "" {
+			return errors.New("crypto: invite network requires CA file")
+		}
 	}
 	return nil
 }

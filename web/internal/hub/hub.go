@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"log/slog"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -33,12 +34,13 @@ var (
 	ErrInvalidArgument = errors.New("hub: invalid argument")
 )
 
-// Limits 是本轮的服务端配额（docs/03 §9、docs/05 §3）。
+// Limits 是本轮的服务端配额（docs/03 §9、docs/05 §3、docs/07 §8）。
 type Limits struct {
 	MaxMembersPerChannel int           `json:"max_members_per_channel"`
 	MaxDevicesPerMember  int           `json:"max_devices_per_member"`
 	QueueFrames          int           `json:"queue_frames"`
 	QueueBytesPerPeer    int64         `json:"queue_bytes_per_peer"`
+	QueueBudget          int64         `json:"queue_budget"`
 	MaxConnections       int           `json:"max_connections"`
 	MaxConnsPerIP        int           `json:"max_conns_per_ip"`
 	MemoryBudget         int64         `json:"memory_budget"`
@@ -46,19 +48,26 @@ type Limits struct {
 	FrameBurst           int           `json:"frame_burst"`
 	ByteRate             int64         `json:"byte_rate"`
 	ByteBurst            int64         `json:"byte_burst"`
+	EgressRate           int64         `json:"egress_rate"`
+	EgressBurst          int64         `json:"egress_burst"`
 	ChannelByteRate      int64         `json:"channel_byte_rate"`
 	ChannelByteBurst     int64         `json:"channel_byte_burst"`
 	MemberIdleTimeout    time.Duration `json:"member_idle_timeout"`
 	ChannelTTL           time.Duration `json:"channel_ttl"`
+	// HandshakeTimeout 是 STREAM_OPEN→CHALLENGE_SENT→ACTIVE 的总时限（docs/07 §8：10s）。
+	HandshakeTimeout time.Duration `json:"handshake_timeout"`
+	// ChallengeTTL 是挑战 nonce 的一次性有效期（docs/07 §8：60s）。
+	ChallengeTTL time.Duration `json:"challenge_ttl"`
 }
 
-// DefaultLimits 返回 docs/03 §9 的默认值。
+// DefaultLimits 返回 docs/03 §9、docs/07 §8 的权威默认值。
 func DefaultLimits() Limits {
 	return Limits{
 		MaxMembersPerChannel: wire.MaxMembersPerChannel, // 128
 		MaxDevicesPerMember:  wire.MaxDevicesPerMember,  // 2
 		QueueFrames:          wire.PeerQueueDepth,       // 32
 		QueueBytesPerPeer:    4 << 20,                   // 4 MiB
+		QueueBudget:          256 << 20,                 // 所有 peer 队列总额（docs/07 §8）
 		MaxConnections:       1000,                      //
 		MaxConnsPerIP:        20,                        // 每 IP 连接数（§9）
 		MemoryBudget:         512 << 20,                 // 512 MiB（docs/05 §3）
@@ -66,10 +75,14 @@ func DefaultLimits() Limits {
 		FrameBurst:           100,                       //
 		ByteRate:             5 << 20,                   // 5 MiB/s（单连接入向）
 		ByteBurst:            4 << 20,                   // 4 MiB
+		EgressRate:           5 << 20,                   // 5 MiB/s（单连接出向）
+		EgressBurst:          4 << 20,                   // 4 MiB（不得大于 peer 队列字节）
 		ChannelByteRate:      20 << 20,                  // 20 MiB/s（每信道出向聚合）
 		ChannelByteBurst:     20 << 20,                  // 1 秒突发
 		MemberIdleTimeout:    60 * time.Second,          //
 		ChannelTTL:           10 * time.Minute,          //
+		HandshakeTimeout:     10 * time.Second,          //
+		ChallengeTTL:         60 * time.Second,          //
 	}
 }
 
@@ -81,12 +94,15 @@ func DefaultLimits() Limits {
 //
 // Close 只关闭 Closed()，**绝不关闭 send chan**，否则并发 Enqueue 会 panic。
 type Peer struct {
-	MemberID  string
-	DeviceID  string
-	ChannelID string
-	ED25519   [32]byte
-	X25519    [32]byte
-	JoinedAt  time.Time
+	MemberID     string
+	DeviceID     string
+	ChannelID    string
+	TerminalType string
+	// Nickname 是终端 Hello 上报的展示昵称（随 Roster 分发给其他成员）。
+	Nickname     string
+	ED25519      [32]byte
+	X25519       [32]byte
+	JoinedAt     time.Time
 
 	limits    Limits
 	send      chan *wirepb.ServerFrame
@@ -99,7 +115,10 @@ type Peer struct {
 	lastSeq   atomic.Uint32
 	hasSeq    atomic.Bool
 	bucket    *buckets
-	mem       *atomic.Int64 // 绑定的全局内存计数（可为 nil）
+	egress    *tokenBucket  // 单连接出向令牌桶（docs/07 §8：5 MiB/s，突发 4 MiB）
+	stamps    chan int64    // 与 send 对齐的入队时间（UnixNano），用于队列等待延迟
+	mem       *atomic.Int64 // 绑定的全局队列字节计数（可为 nil）
+	peerCount *atomic.Int32 // 绑定的在线 peer 数（用于 min(4MiB, 全局剩余/在线数)）
 	metrics   *Metrics      // 绑定的进程指标（可为 nil）
 }
 
@@ -120,6 +139,8 @@ func NewPeer(channelID, memberID, deviceID string, edPub, xPub []byte, l Limits)
 		send:      make(chan *wirepb.ServerFrame, l.QueueFrames),
 		closed:    make(chan struct{}),
 		bucket:    newBuckets(l, time.Now),
+		egress:    newTokenBucket(l.EgressRate, l.EgressBurst, time.Now()),
+		stamps:    make(chan int64, l.QueueFrames),
 	}
 	copy(p.ED25519[:], edPub)
 	copy(p.X25519[:], xPub)
@@ -147,6 +168,7 @@ func (p *Peer) Enqueue(f *wirepb.ServerFrame) error {
 	case p.send <- f:
 		p.queued.Add(1)
 		p.metrics.addQueue(1, size)
+		p.stampQueued()
 		return nil
 	case <-p.closed:
 		p.releaseBytes(size)
@@ -191,7 +213,7 @@ func (p *Peer) IsClosed() bool {
 	}
 }
 
-// Release 由 writer 在 Send 之后调用，归还队列字节额度。
+// Release 由 writer 在 Send 之后调用，归还队列字节额度，并记录队列等待延迟。
 func (p *Peer) Release(f *wirepb.ServerFrame) {
 	if f == nil {
 		return
@@ -200,6 +222,31 @@ func (p *Peer) Release(f *wirepb.ServerFrame) {
 	p.releaseBytes(size)
 	if p.releaseQueued() {
 		p.metrics.addQueue(-1, -size)
+	}
+	p.observeQueuedWait()
+}
+
+// stampQueued 记录一帧的入队时间。stamps 与 send 同容量且同生产者/消费者顺序，
+// 正常路径必能写入；极端并发下丢弃一条样本，不影响计数正确性。
+func (p *Peer) stampQueued() {
+	if p.metrics == nil || p.stamps == nil {
+		return
+	}
+	select {
+	case p.stamps <- time.Now().UnixNano():
+	default:
+	}
+}
+
+// observeQueuedWait 弹出与当前帧对应的入队时间并记录等待延迟。
+func (p *Peer) observeQueuedWait() {
+	if p.metrics == nil || p.stamps == nil {
+		return
+	}
+	select {
+	case at := <-p.stamps:
+		p.metrics.ObserveSendWait(time.Since(time.Unix(0, at)))
+	default:
 	}
 }
 
@@ -220,6 +267,10 @@ func (p *Peer) Allow() bool { return p.bucket.allowFrame(time.Now()) }
 
 // AllowBytes 消耗 size 个字节令牌（5 MiB/s，突发 4 MiB）。
 func (p *Peer) AllowBytes(size int64) bool { return p.bucket.allowBytes(size, time.Now()) }
+
+// AllowEgress 消耗出向字节令牌（docs/07 §8：出向 5 MiB/s、突发 ≤ 4 MiB）。
+// 令牌不足时调用方只丢这一份副本，不断流。
+func (p *Peer) AllowEgress(size int64) bool { return p.egress.allow(size, time.Now()) }
 
 // AcceptSeq 维护每连接 seq 高水位（docs/03:304，防单连接内重放）。
 // seq 回退返回 false，调用方应丢弃该帧且不回报错误。
@@ -242,14 +293,23 @@ func (p *Peer) AcceptSeq(seq uint32) bool {
 // queuedBytes 返回当前已入队未发送的字节数。
 func (p *Peer) queuedBytes() int64 { return p.sendBytes.Load() }
 
-// reserveBytes 抢占队列字节额度（CAS 循环，避免逐 peer 锁）。
+// reserveBytes 抢占队列字节额度：先按 min(peer 上限, 全局剩余/在线数) 做逐 peer CAS，
+// 再在全局 queue_budget 上做一次 CAS。任一步失败均回滚，保证预算（docs/07 §8）不被击穿。
 func (p *Peer) reserveBytes(n int64) bool {
 	if n <= 0 {
 		return true
 	}
 	limit := p.limits.QueueBytesPerPeer
+	if dyn := p.queueBudgetLimit(); dyn > 0 {
+		if limit <= 0 || dyn < limit {
+			limit = dyn
+		}
+	}
 	if limit <= 0 {
-		return true
+		if p.limits.QueueBudget <= 0 && p.limits.QueueBytesPerPeer <= 0 {
+			return true // 完全未配置队列字节上限
+		}
+		return false // 全局预算已耗尽
 	}
 	for {
 		cur := p.sendBytes.Load()
@@ -257,9 +317,47 @@ func (p *Peer) reserveBytes(n int64) bool {
 			return false
 		}
 		if p.sendBytes.CompareAndSwap(cur, cur+n) {
-			if p.mem != nil {
-				p.mem.Add(n)
+			if !p.reserveGlobal(n) {
+				p.sendBytes.Add(-n)
+				return false
 			}
+			return true
+		}
+	}
+}
+
+// queueBudgetLimit 返回 docs/07 §8 的动态单 peer 上限：min(4 MiB, queue_budget/在线数)。
+// 总额由 reserveGlobal 的 CAS 保证；此处只用总额均分做公平性上限，
+// 避免“剩余额度随本 peer 占用而缩小”导致的自我双重计数。
+// 未配置全局预算时返回 0（表示不参与计算）。
+func (p *Peer) queueBudgetLimit() int64 {
+	if p.mem == nil || p.limits.QueueBudget <= 0 {
+		return 0
+	}
+	online := int64(1)
+	if p.peerCount != nil {
+		if n := int64(p.peerCount.Load()); n > 0 {
+			online = n
+		}
+	}
+	return p.limits.QueueBudget / online
+}
+
+// reserveGlobal 在全局队列预算上占用 n 字节（CAS 循环）。
+func (p *Peer) reserveGlobal(n int64) bool {
+	if p.mem == nil {
+		return true
+	}
+	if p.limits.QueueBudget <= 0 {
+		p.mem.Add(n)
+		return true
+	}
+	for {
+		used := p.mem.Load()
+		if used+n > p.limits.QueueBudget {
+			return false
+		}
+		if p.mem.CompareAndSwap(used, used+n) {
 			return true
 		}
 	}
@@ -337,6 +435,8 @@ type JoinRequest struct {
 	ChannelID    string
 	MemberID     string
 	DeviceID     string
+	TerminalType string
+	Nickname     string
 	Ed25519Pub   []byte
 	X25519Pub    []byte
 	VerifierSeed []byte
@@ -377,15 +477,16 @@ func (c *channel) size() int {
 
 // Hub 是内存态的 channel/peer 注册表。所有扇出都在调用方 goroutine 内同步完成，hub 不启 goroutine。
 type Hub struct {
-	mu       sync.RWMutex
-	limits   Limits
-	log      *slog.Logger
-	now      func() time.Time
-	channels map[string]*channel
-	peers    int
-	conns    int
-	memBytes atomic.Int64
-	metrics  *Metrics
+	mu        sync.RWMutex
+	limits    Limits
+	log       *slog.Logger
+	now       func() time.Time
+	channels  map[string]*channel
+	peers     int
+	conns     int
+	memBytes  atomic.Int64
+	peerCount atomic.Int32 // 当前在线 peer 数，用于 min(4MiB, 全局剩余/在线数)
+	metrics   *Metrics
 }
 
 // New 创建 Hub。log 为 nil 时使用丢弃日志，便于测试。
@@ -514,7 +615,10 @@ func (h *Hub) Join(req JoinRequest) (*JoinResult, error) {
 	}
 
 	p := NewPeer(channelID, memberID, deviceID, req.Ed25519Pub, req.X25519Pub, h.limits)
+	p.TerminalType = wire.NormalizeTerminalType(req.TerminalType)
+	p.Nickname = normalizeNickname(req.Nickname)
 	p.mem = &h.memBytes
+	p.peerCount = &h.peerCount
 	p.metrics = h.metrics
 	p.JoinedAt = now
 
@@ -528,7 +632,9 @@ func (h *Hub) Join(req JoinRequest) (*JoinResult, error) {
 	}
 	devices[deviceID] = p
 	h.peers++
+	h.peerCount.Store(int32(h.peers))
 	ch.lastActive = now
+	h.metrics.SetChannelMembers(ch.hash, ch.size())
 
 	h.log.Info("peer joined",
 		"channel", channelID, "member", memberID, "device", deviceID,
@@ -560,6 +666,8 @@ func (h *Hub) removeLocked(p *Peer) {
 			}
 		}
 		ch.lastActive = h.now()
+		h.peerCount.Store(int32(h.peers))
+		h.metrics.SetChannelMembers(ch.hash, ch.size())
 	}
 	p.Close()
 }
@@ -570,21 +678,36 @@ func (h *Hub) removeLocked(p *Peer) {
 // 不断流，Ack 回 RATE_LIMITED（既有的 2002 语义）。
 // 返回入队成功数与 Ack 状态（wire.Ack*）。入队成功 ≠ 已送达（§4.2）。
 func (h *Hub) Fanout(p *Peer, d *wirepb.Data) (delivered int, status uint32) {
+	delivered, _, status = h.FanoutWithRecipients(p, d)
+	return delivered, status
+}
+
+// FanoutWithRecipients 与 Fanout 相同，并额外返回实际入队成功的接收成员 ID（hex，去重且排除发送者自身，升序）。
+// relay 把这些成员 ID 写入 Ack.detail，供发送端展示“哪些成员已接收”（仅在线成员）。
+func (h *Hub) FanoutWithRecipients(p *Peer, d *wirepb.Data) (delivered int, recipients []string, status uint32) {
 	if p == nil || d == nil {
-		return 0, wire.AckRejected
+		return 0, nil, wire.AckRejected
 	}
 	if normalizeChannel(d.GetChannelId()) != p.ChannelID {
-		return 0, wire.AckRejected
+		return 0, nil, wire.AckRejected
 	}
 	if len(d.GetCiphertext()) == 0 || len(d.GetCiphertext()) > wire.MaxFrameBytes {
-		return 0, wire.AckRejected
+		return 0, nil, wire.AckRejected
+	}
+	// 防御性校验：未知 kind 或 target_id 违反白名单/单聊必填/非己约束一律拒绝，
+	// 避免 DIRECT_TEXT 缺 target 被当作广播扇出。
+	if d.GetKind() < wire.KindText || d.GetKind() > wire.KindMax {
+		return 0, nil, wire.AckRejected
+	}
+	if err := wire.ValidateTarget(d.GetKind(), d.GetSenderId(), d.GetTargetId()); err != nil {
+		return 0, nil, wire.AckRejected
 	}
 
 	h.mu.RLock()
 	ch := h.channels[p.ChannelID]
 	if ch == nil {
 		h.mu.RUnlock()
-		return 0, wire.AckRejected
+		return 0, nil, wire.AckRejected
 	}
 	bucket := ch.out
 	chash := ch.hash
@@ -593,7 +716,7 @@ func (h *Hub) Fanout(p *Peer, d *wirepb.Data) (delivered int, status uint32) {
 		devices := ch.peers[normalizeID(hex.EncodeToString(tid))]
 		if len(devices) == 0 {
 			h.mu.RUnlock()
-			return 0, wire.AckNoPeer
+			return 0, nil, wire.AckNoPeer
 		}
 		for _, tp := range devices {
 			if tp != p {
@@ -603,7 +726,7 @@ func (h *Hub) Fanout(p *Peer, d *wirepb.Data) (delivered int, status uint32) {
 		if len(targets) == 0 {
 			// 只命中自己：没有对端需要投递。
 			h.mu.RUnlock()
-			return 0, wire.AckNoPeer
+			return 0, nil, wire.AckNoPeer
 		}
 	} else {
 		for _, devices := range ch.peers {
@@ -621,6 +744,7 @@ func (h *Hub) Fanout(p *Peer, d *wirepb.Data) (delivered int, status uint32) {
 	now := h.now()
 	var slow []*Peer
 	throttled := 0
+	recipientSet := make(map[string]struct{}, len(targets))
 	for _, tp := range targets {
 		if !bucket.allow(size, now) {
 			// 信道出向带宽耗尽：只丢这份副本，连接保持可用。
@@ -629,11 +753,20 @@ func (h *Hub) Fanout(p *Peer, d *wirepb.Data) (delivered int, status uint32) {
 			h.metrics.IncDrop(DropChannelBandwidth)
 			continue
 		}
+		if !tp.AllowEgress(size) {
+			// 单连接出向带宽（docs/07 §8：5 MiB/s）耗尽：同样只丢副本。
+			throttled++
+			h.metrics.IncDrop(DropEgressLimited)
+			continue
+		}
 		err := tp.Enqueue(frame)
 		switch {
 		case err == nil:
 			delivered++
 			h.metrics.addChannelOut(chash, size)
+			if tp.MemberID != p.MemberID {
+				recipientSet[tp.MemberID] = struct{}{}
+			}
 		case errors.Is(err, ErrQueueFull):
 			slow = append(slow, tp)
 		case errors.Is(err, ErrPeerClosed):
@@ -649,10 +782,17 @@ func (h *Hub) Fanout(p *Peer, d *wirepb.Data) (delivered int, status uint32) {
 		tp.CloseWith(wire.CodeQueueFull)
 	}
 
-	if throttled > 0 {
-		return delivered, wire.AckRateLimited
+	if len(recipientSet) > 0 {
+		recipients = make([]string, 0, len(recipientSet))
+		for id := range recipientSet {
+			recipients = append(recipients, id)
+		}
+		sort.Strings(recipients)
 	}
-	return delivered, wire.AckAccepted
+	if throttled > 0 {
+		return delivered, recipients, wire.AckRateLimited
+	}
+	return delivered, recipients, wire.AckAccepted
 }
 
 // BroadcastPresence 向信道内除 except 之外的 peer 广播 Presence（由 relay 提供 member_id 字节）。
@@ -731,11 +871,13 @@ func (c *channel) roster() []*wirepb.RosterMember {
 	for _, devices := range c.peers {
 		for _, p := range devices {
 			out = append(out, &wirepb.RosterMember{
-				MemberId:   mustHex(p.MemberID),
-				Ed25519Pub: append([]byte(nil), p.ED25519[:]...),
-				X25519Pub:  append([]byte(nil), p.X25519[:]...),
-				Status:     wire.PresenceOnline,
-				JoinedAt:   p.JoinedAt.UnixMilli(),
+				MemberId:     mustHex(p.MemberID),
+				Ed25519Pub:   append([]byte(nil), p.ED25519[:]...),
+				X25519Pub:    append([]byte(nil), p.X25519[:]...),
+				Status:       wire.PresenceOnline,
+				JoinedAt:     p.JoinedAt.UnixMilli(),
+				TerminalType: p.TerminalType,
+				DisplayName:  p.Nickname,
 			})
 		}
 	}
@@ -767,6 +909,24 @@ func (h *Hub) Maintenance(now time.Time) {
 }
 
 func normalizeChannel(s string) string { return strings.ToUpper(strings.TrimSpace(s)) }
+
+// normalizeNickname 清洗 Hello 上报的昵称：去首尾空白与控制字符，最长 32 个字符。
+func normalizeNickname(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	s = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, s)
+	if r := []rune(s); len(r) > 32 {
+		s = string(r[:32])
+	}
+	return strings.TrimSpace(s)
+}
 
 func normalizeID(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
 

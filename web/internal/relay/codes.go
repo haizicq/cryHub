@@ -59,9 +59,14 @@ func errorFrame(code uint32, message string) *wirepb.ServerFrame {
 }
 
 func ackFrame(msgID []byte, status uint32) *wirepb.ServerFrame {
+	return ackFrameDetail(msgID, status, "")
+}
+
+func ackFrameDetail(msgID []byte, status uint32, detail string) *wirepb.ServerFrame {
 	return &wirepb.ServerFrame{Body: &wirepb.ServerFrame_Ack{Ack: &wirepb.Ack{
 		MsgId:  msgID,
 		Status: status,
+		Detail: detail,
 	}}}
 }
 

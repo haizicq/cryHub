@@ -2,9 +2,11 @@ package relay
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"log/slog"
 	"strings"
 	"sync"
@@ -23,8 +25,10 @@ import (
 )
 
 const (
-	// challengeTTL 是挑战有效期（docs/03:183）。
+	// challengeTTL 是挑战有效期的兜底值（docs/03:183）；实际取 limits.ChallengeTTL。
 	challengeTTL = 60 * time.Second
+	// handshakeTimeout 是握手总时限的兜底值（docs/07 §8：10s）；实际取 limits.HandshakeTimeout。
+	handshakeTimeout = 10 * time.Second
 	// helloTimeSkew 是 Hello.ts 允许的时钟偏移（§4.2）。
 	helloTimeSkew = 5 * time.Minute
 	// nonceLen 是挑战 nonce 长度。
@@ -36,6 +40,9 @@ const (
 	// writerDrainWait 是关流前等待 writer 把控制帧写出的上限。
 	writerDrainWait = 2 * time.Second
 )
+
+// errHandshakeTimeout 表示握手未在 handshake_timeout 内完成（不发帧，直接关流）。
+var errHandshakeTimeout = errors.New("relay: handshake timeout")
 
 // Relay 实现 cryhub.v1.Relay.Session。
 type Relay struct {
@@ -49,6 +56,9 @@ type Relay struct {
 
 	nonceMu    sync.Mutex
 	usedNonces map[string]time.Time
+
+	// ws 跟踪活动 WebSocket 连接，供停机时强制关闭（net/http 不关闭已 Hijack 的连接）。
+	ws *wsTracker
 }
 
 // New 创建 Relay。log 为 nil 时丢弃日志。
@@ -63,6 +73,7 @@ func New(h *hub.Hub, log *slog.Logger, l hub.Limits) *Relay {
 		now:        time.Now,
 		ips:        newIPLimiter(l.MaxConnsPerIP),
 		usedNonces: make(map[string]time.Time),
+		ws:         newWSTracker(),
 	}
 }
 
@@ -84,6 +95,22 @@ func (r *Relay) nowFn() time.Time {
 	fn := r.now
 	r.nonceMu.Unlock()
 	return fn()
+}
+
+// challengeTTL 返回本进程的挑战有效期（未配置时用兜底值）。
+func (r *Relay) challengeTTL() time.Duration {
+	if r.limits.ChallengeTTL > 0 {
+		return r.limits.ChallengeTTL
+	}
+	return challengeTTL
+}
+
+// handshakeTimeout 返回握手总时限（未配置时用兜底值）。
+func (r *Relay) handshakeTimeout() time.Duration {
+	if r.limits.HandshakeTimeout > 0 {
+		return r.limits.HandshakeTimeout
+	}
+	return handshakeTimeout
 }
 
 // nonceUsed 报告 nonce 是否已被使用过（重放检测）。
@@ -117,13 +144,28 @@ func (r *Relay) markNonceUsed(nonce []byte) {
 	r.usedNonces[key] = now
 }
 
-// Session 是一条双向流的完整状态机：STREAM_OPEN → CHALLENGE_SENT → ACTIVE → CLOSING。
-// 校验顺序严格按契约 §4.2 表。
+// frameStream 是一条承载 ClientFrame/ServerFrame 的双向帧流抽象。
+// gRPC 双向流（grpc.BidiStreamingServer）与 WebSocket 二进制消息流（wsStream）
+// 都实现它，使握手/准入/ACTIVE/限流等逻辑只有一份实现，避免两套行为漂移。
+type frameStream interface {
+	Send(*wirepb.ServerFrame) error
+	Recv() (*wirepb.ClientFrame, error)
+	Context() context.Context
+}
+
+// Session 实现 cryhub.v1.Relay.Session（gRPC 双向流）；行为与重构前完全一致。
 func (r *Relay) Session(stream grpc.BidiStreamingServer[wirepb.ClientFrame, wirepb.ServerFrame]) error {
+	return r.serve(stream, streamIP(stream.Context()))
+}
+
+// serve 是 gRPC 与 WebSocket 共享的会话入口：一条双向流的完整状态机
+// STREAM_OPEN → CHALLENGE_SENT → ACTIVE → CLOSING，校验顺序严格按契约 §4.2 表。
+// ipKey 由各传输层从源地址提取（gRPC peer / HTTP RemoteAddr），两侧共用同一每 IP 限额。
+func (r *Relay) serve(stream frameStream, ipKey string) error {
 	// docs/03 §9：每 IP 并发连接上限（默认 20）。
 	// §6 没有连接级错误码，因此与全局连接数超限同路径：
 	// 不发任何帧，直接返回 gRPC ResourceExhausted（§4.2），并记 WARN 日志。
-	ipKey := streamIP(stream.Context())
+	// WebSocket 入口把该错误映射为 WebSocket 关闭码 1013（同样不发任何帧）。
 	ok, inUse, addrs := r.ips.acquire(ipKey)
 	r.hub.Metrics().SetIPUsage(r.ips.usage())
 	if !ok {
@@ -145,9 +187,13 @@ func (r *Relay) Session(stream grpc.BidiStreamingServer[wirepb.ClientFrame, wire
 	}()
 
 	// --- STREAM_OPEN ---
-	f, err := stream.Recv()
+	f, err := s.recvHandshake()
 	if err != nil {
-		return nil // 客户端在发任何帧前断开
+		if errors.Is(err, errHandshakeTimeout) {
+			s.drop(hub.DropHandshakeTimeout)
+			s.log.Debug("handshake timeout", "channel", s.channelID)
+		}
+		return nil // 客户端在发任何帧前断开 / 超时关流
 	}
 	if !s.checkSize(f) {
 		s.drop(hub.DropFrameTooLarge)
@@ -169,7 +215,7 @@ func (r *Relay) Session(stream grpc.BidiStreamingServer[wirepb.ClientFrame, wire
 		_ = s.sendError(wire.CodeChannelInvalid, "invalid channel id")
 		return nil
 	}
-	if hr.HelloRequest.GetProtoVersion() != wire.ProtoVersion {
+	if !wire.SupportedProtoVersion(hr.HelloRequest.GetProtoVersion()) {
 		_ = s.sendError(wire.CodeVersionUnsupported, "unsupported proto version")
 		return nil
 	}
@@ -186,8 +232,12 @@ func (r *Relay) Session(stream grpc.BidiStreamingServer[wirepb.ClientFrame, wire
 
 	// --- CHALLENGE_SENT ---
 	for {
-		f, err := stream.Recv()
+		f, err := s.recvHandshake()
 		if err != nil {
+			if errors.Is(err, errHandshakeTimeout) {
+				s.drop(hub.DropHandshakeTimeout)
+				s.log.Debug("handshake timeout", "channel", s.channelID)
+			}
 			return nil
 		}
 		if !s.checkSize(f) {
@@ -220,7 +270,7 @@ func (r *Relay) Session(stream grpc.BidiStreamingServer[wirepb.ClientFrame, wire
 // session 承载一条流的可变状态。除 writer 之外的字段只在握手/reader 协程内使用。
 type session struct {
 	relay  *Relay
-	stream grpc.BidiStreamingServer[wirepb.ClientFrame, wirepb.ServerFrame]
+	stream frameStream
 	log    *slog.Logger
 
 	connOpened bool
@@ -272,6 +322,8 @@ func (s *session) countIn(f *wirepb.ClientFrame) {
 		m.AddFrameInControl(hub.FrameLeave)
 	case *wirepb.ClientFrame_Ack:
 		m.AddFrameInControl(hub.FrameAck)
+	case *wirepb.ClientFrame_RosterRequest:
+		m.AddFrameInControl(hub.FrameRoster)
 	}
 }
 
@@ -294,7 +346,7 @@ func (s *session) sendChallenge() error {
 		return err
 	}
 	s.nonce = nonce
-	s.expiresAt = s.now().Add(challengeTTL)
+	s.expiresAt = s.now().Add(s.relay.challengeTTL())
 	return s.send(&wirepb.ServerFrame{Body: &wirepb.ServerFrame_Challenge{Challenge: &wirepb.Challenge{
 		Nonce:     nonce,
 		ExpiresAt: s.expiresAt.UnixMilli(),
@@ -317,6 +369,39 @@ func (s *session) ctrlSend(f *wirepb.ServerFrame, fatal bool) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+// recvHandshake 在握手时限内等待客户端下一帧。
+//
+// grpc-go 不提供服务端单流读超时，这里用一次性 goroutine + buffered chan：
+// 超时后 handler 返回、流关闭，挂起的 Recv 随之返回，不会有永久泄漏。
+func (s *session) recvHandshake() (*wirepb.ClientFrame, error) {
+	d := s.relay.handshakeTimeout()
+	if d <= 0 {
+		return s.stream.Recv()
+	}
+	if left := d - time.Since(s.started); left <= 0 {
+		return nil, errHandshakeTimeout
+	} else {
+		d = left
+	}
+	type result struct {
+		f   *wirepb.ClientFrame
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		f, err := s.stream.Recv()
+		ch <- result{f: f, err: err}
+	}()
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case r := <-ch:
+		return r.f, r.err
+	case <-t.C:
+		return nil, errHandshakeTimeout
 	}
 }
 
@@ -381,6 +466,8 @@ func (s *session) verifyHello(frame *wirepb.ClientFrame, h *wirepb.Hello) bool {
 		ChannelID:    s.channelID,
 		MemberID:     hex.EncodeToString(h.GetMemberId()),
 		DeviceID:     hex.EncodeToString(h.GetDeviceId()),
+		TerminalType: h.GetTerminalType(),
+		Nickname:     h.GetNickname(),
 		Ed25519Pub:   h.GetEd25519Pub(),
 		X25519Pub:    h.GetX25519Pub(),
 		VerifierSeed: h.GetJoinVerifier(),
@@ -551,6 +638,12 @@ func (s *session) reader(p *hub.Peer) {
 			return
 		case *wirepb.ClientFrame_Ack:
 			s.drop(hub.DropInvalid) // v1 预留：客户端→服务端的 Ack 丢弃并计数
+		case *wirepb.ClientFrame_RosterRequest:
+			// 仅返回本连接已准入信道的在线快照；不落盘、不跨信道。
+			_ = p.Enqueue(&wirepb.ServerFrame{Body: &wirepb.ServerFrame_Roster{Roster: &wirepb.Roster{
+				Roster:     s.relay.hub.Roster(p.ChannelID),
+				ServerTime: s.now().UnixMilli(),
+			}}})
 		case *wirepb.ClientFrame_HelloRequest:
 			s.drop(hub.DropInvalid) // ACTIVE 下忽略并计数（不回错，防放大）
 		case *wirepb.ClientFrame_Hello:
@@ -571,11 +664,18 @@ func (s *session) handleData(p *hub.Peer, frame *wirepb.ClientFrame, d *wirepb.D
 		s.ctrlSend(errorFrame(wire.CodeNotRegistered, "channel or sender mismatch"), true)
 		return false
 	}
-	if d.GetKind() < wire.KindText || d.GetKind() > wire.KindChannelMeta {
+	// docs/03 §3.3：msg_id 必须 16B，不符丢弃并计数（不回错误，防放大）。
+	if len(d.GetMsgId()) != 16 {
+		s.drop(hub.DropInvalid)
+		return true
+	}
+	if d.GetKind() < wire.KindText || d.GetKind() > wire.KindMax {
 		s.drop(hub.DropUnknownKind)
 		return true
 	}
-	if len(d.GetTargetId()) > 0 && !wire.TargetAllowed(d.GetKind()) {
+	// docs/03 §3.3：target_id 必须 8B 且仅白名单 kind 可用；DIRECT_TEXT(12) 必填且不得等于 sender。
+	// 违规统一映射 2006 TARGET_FORBIDDEN（同连接 10s 内最多一条，不断流）。
+	if err := wire.ValidateTarget(d.GetKind(), d.GetSenderId(), d.GetTargetId()); err != nil {
 		now := s.now()
 		if s.lastTargetErr.IsZero() || now.Sub(s.lastTargetErr) >= targetForbiddenInterval {
 			s.lastTargetErr = now
@@ -599,9 +699,10 @@ func (s *session) handleData(p *hub.Peer, frame *wirepb.ClientFrame, d *wirepb.D
 		return true
 	}
 
-	_, status := s.relay.hub.Fanout(p, d)
-	// Ack 语义：status=0 表示"已入队"，不是"已送达"（§4.2）
-	_ = p.Enqueue(ackFrame(d.GetMsgId(), status))
+	_, recipients, status := s.relay.hub.FanoutWithRecipients(p, d)
+	// Ack 语义：status=0 表示"已入队"，不是"已送达"（§4.2）；
+	// detail 为逗号分隔的接收成员 memberID hex（入队成功的在线成员，去重且不含发送者自身）。
+	_ = p.Enqueue(ackFrameDetail(d.GetMsgId(), status, strings.Join(recipients, ",")))
 	return true
 }
 

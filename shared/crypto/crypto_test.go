@@ -2,6 +2,7 @@ package crypto
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 	"time"
 )
@@ -141,17 +142,199 @@ func TestSealedBox(t *testing.T) {
 	}
 }
 
+func sasTestMembers(t *testing.T) []SASMember {
+	t.Helper()
+	ia, err := DeriveIdentity(bytes.Repeat([]byte{0x11}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ib, err := DeriveIdentity(bytes.Repeat([]byte{0x22}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return []SASMember{
+		{MemberID: MemberID(ia.Ed25519Pub), Ed25519Pub: ia.Ed25519Pub},
+		{MemberID: MemberID(ib.Ed25519Pub), Ed25519Pub: ib.Ed25519Pub},
+	}
+}
+
 func TestSASStableAndOrderIndependent(t *testing.T) {
-	a := SASMember{MemberID: bytes.Repeat([]byte{1}, 8), Ed25519Pub: bytes.Repeat([]byte{2}, 32)}
-	b := SASMember{MemberID: bytes.Repeat([]byte{3}, 8), Ed25519Pub: bytes.Repeat([]byte{4}, 32)}
-	s1 := SAS([]SASMember{a, b})
-	s2 := SAS([]SASMember{b, a})
+	members := sasTestMembers(t)
+	s1, err := SAS("ABCDEFGH01234567", 0x01020304, members)
+	if err != nil {
+		t.Fatalf("SAS: %v", err)
+	}
+	s2, err := SAS("abcdefgh01234567", 0x01020304, []SASMember{members[1], members[0]})
+	if err != nil {
+		t.Fatalf("SAS reordered: %v", err)
+	}
 	if s1 != s2 {
-		t.Fatal("sas should be order independent")
+		t.Fatalf("sas should be case/order independent: %q != %q", s1, s2)
 	}
 	if len(s1) != 6*4+5 {
 		t.Fatalf("unexpected sas format %q", s1)
 	}
+	// 固定向量（防跨版本实现漂移）。
+	if s1 != "1018-0873-1247-1154-1203-0732" {
+		t.Fatalf("fixed SAS vector = %q, want 1018-0873-1247-1154-1203-0732", s1)
+	}
+}
+
+func TestSASBindsChannelKeyIDAndMembers(t *testing.T) {
+	members := sasTestMembers(t)
+	base, err := SAS("ABCDEFGH01234567", 7, members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherCh, err := SAS("ABCDEFGH01234568", 7, members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if otherCh == base {
+		t.Fatal("different channelID must change SAS")
+	}
+	otherKey, err := SAS("ABCDEFGH01234567", 8, members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if otherKey == base {
+		t.Fatal("different keyID must change SAS")
+	}
+	onlyOne, err := SAS("ABCDEFGH01234567", 7, members[:1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if onlyOne == base {
+		t.Fatal("different member count must change SAS")
+	}
+	// 成员固定但成员集合相同、信道不同（各自新建信道场景）：SAS 必不同。
+	chB := ChannelID(bytes.Repeat([]byte{0xAB}, 32))
+	chC := ChannelID(bytes.Repeat([]byte{0xCD}, 32))
+	sB, err := SAS(chB, 1, members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sC, err := SAS(chC, 1, members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sB == sC {
+		t.Fatal("two independently created channels must yield different SAS")
+	}
+}
+
+func TestSASRejectsInvalidInput(t *testing.T) {
+	members := sasTestMembers(t)
+	bad := []struct {
+		name    string
+		channel string
+		members []SASMember
+	}{
+		{"empty members", "ABCDEFGH01234567", nil},
+		{"short channel", "ABCDEFGH0123456", members},
+		{"bad channel char", "ABCDEFGH0123456I", members},
+		{"duplicate member", "ABCDEFGH01234567", []SASMember{members[0], members[0]}},
+		{"short member id", "ABCDEFGH01234567", []SASMember{{MemberID: []byte{1}, Ed25519Pub: members[0].Ed25519Pub}}},
+		{"member id mismatch", "ABCDEFGH01234567", []SASMember{{MemberID: MemberID(members[1].Ed25519Pub), Ed25519Pub: members[0].Ed25519Pub}}},
+	}
+	for _, tc := range bad {
+		if _, err := SAS(tc.channel, 1, tc.members); !errors.Is(err, ErrInvalidMember) {
+			t.Errorf("%s: err = %v, want ErrInvalidMember", tc.name, err)
+		}
+		if _, err := SASDigest(tc.channel, 1, tc.members); !errors.Is(err, ErrInvalidMember) {
+			t.Errorf("%s digest: err = %v, want ErrInvalidMember", tc.name, err)
+		}
+	}
+}
+
+func TestDirectMsgKey(t *testing.T) {
+	keyA, _ := DeriveIdentity(bytes.Repeat([]byte{0x31}, 32))
+	keyB, _ := DeriveIdentity(bytes.Repeat([]byte{0x32}, 32))
+	chKey := bytes.Repeat([]byte{0x44}, 32)
+	ch := "ABCDEFGH01234567"
+	sender, target := MemberID(keyA.Ed25519Pub), MemberID(keyB.Ed25519Pub)
+
+	ab, err := DirectMsgKey(keyA.X25519Priv, keyB.X25519Pub, chKey, ch, 5, sender, target)
+	if err != nil {
+		t.Fatalf("A->B key: %v", err)
+	}
+	ba, err := DirectMsgKey(keyB.X25519Priv, keyA.X25519Pub, chKey, ch, 5, sender, target)
+	if err != nil {
+		t.Fatalf("B decrypt key: %v", err)
+	}
+	if !bytes.Equal(ab, ba) {
+		t.Fatal("sender/recipient must derive the same DM key for one direction")
+	}
+	rev, err := DirectMsgKey(keyA.X25519Priv, keyB.X25519Pub, chKey, ch, 5, target, sender)
+	if err != nil {
+		t.Fatalf("reverse key: %v", err)
+	}
+	if bytes.Equal(ab, rev) {
+		t.Fatal("A->B and B->A must use different DM keys")
+	}
+
+	variants := []struct {
+		name string
+		key  []byte
+	}{
+		{"channel", mustDirectKey(t, keyA.X25519Priv, keyB.X25519Pub, chKey, "ABCDEFGH01234568", 5, sender, target)},
+		{"keyID", mustDirectKey(t, keyA.X25519Priv, keyB.X25519Pub, chKey, ch, 6, sender, target)},
+		{"channelKey", mustDirectKey(t, keyA.X25519Priv, keyB.X25519Pub, bytes.Repeat([]byte{0x45}, 32), ch, 5, sender, target)},
+	}
+	for _, v := range variants {
+		if bytes.Equal(ab, v.key) {
+			t.Errorf("changing %s must change DM key", v.name)
+		}
+	}
+	if bytes.Equal(ab, MsgKey(chKey, 5)) {
+		t.Fatal("DM key must differ from group MsgKey")
+	}
+
+	// 双向 AEAD + 签名：AAD 覆盖 target_id，篡改 target 必失败。
+	msgID := bytes.Repeat([]byte{0x77}, 16)
+	h, err := NewDataHeader(ch, sender, msgID, 5, 12, 1700000000000, target)
+	if err != nil {
+		t.Fatalf("header: %v", err)
+	}
+	ct, err := Seal(ab, []byte("hello direct"), DataAAD(h))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := SignData(keyA.Ed25519Priv, h, ct)
+	if !VerifyData(keyA.Ed25519Pub, h, ct, sig) {
+		t.Fatal("valid direct signature rejected")
+	}
+	if _, err := Open(ba, ct, DataAAD(h)); err != nil {
+		t.Fatalf("recipient decrypt: %v", err)
+	}
+	tampered := h
+	tampered.TargetID = bytes.Repeat([]byte{0x78}, 8)
+	if _, err := Open(ba, ct, DataAAD(tampered)); !errors.Is(err, ErrDecrypt) {
+		t.Fatalf("tampered target AAD err = %v, want ErrDecrypt", err)
+	}
+	if VerifyData(keyA.Ed25519Pub, tampered, ct, sig) {
+		t.Fatal("tampered target signature accepted")
+	}
+	if _, err := NewDataHeader(ch, sender, msgID, 5, 12, 1, []byte{1, 2}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("short target header err = %v", err)
+	}
+
+	// 低阶点/全零公钥必须拒绝。
+	if _, err := X25519Shared(keyA.X25519Priv, make([]byte, 32)); err == nil {
+		t.Fatal("all-zero peer pub must be rejected")
+	}
+	if _, err := DirectMsgKey([]byte{1, 2, 3}, keyB.X25519Pub, chKey, ch, 5, sender, target); err == nil {
+		t.Fatal("bad private key length must be rejected")
+	}
+}
+
+func mustDirectKey(t *testing.T, priv, pub, chKey []byte, ch string, keyID uint32, sender, target []byte) []byte {
+	t.Helper()
+	k, err := DirectMsgKey(priv, pub, chKey, ch, keyID, sender, target)
+	if err != nil {
+		t.Fatalf("DirectMsgKey: %v", err)
+	}
+	return k
 }
 
 func TestInviteRoundTrip(t *testing.T) {

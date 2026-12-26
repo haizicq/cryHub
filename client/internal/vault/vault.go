@@ -95,32 +95,50 @@ func Create(dir, password string) (*Vault, error) {
 	return &Vault{Dir: dir, Master: master, Identity: id, StoreKey: storeKey, BlobKey: blobKey}, nil
 }
 
-// Open 解锁 vault.head。
-func Open(dir, password string) (*Vault, error) {
-	head, err := os.ReadFile(filepath.Join(dir, FileName))
+// HeadInfo 是 vault.head 的公开元数据（不含任何密钥/明文）。
+type HeadInfo struct {
+	Version   uint16
+	Params    crypto.ArgonParams
+	Salt      []byte
+	CreatedAt int64
+}
+
+// ParseHead 校验长度、magic 与校验和，返回 KDF 参数与创建时间。
+// 备份导入必须先读它来复算 KEK（docs/04 §8）。
+func ParseHead(head []byte) (HeadInfo, error) {
+	if len(head) != HeaderSize || string(head[0:8]) != magic {
+		return HeadInfo{}, ErrCorrupt
+	}
+	if binary.BigEndian.Uint16(head[8:10]) != version {
+		return HeadInfo{}, ErrCorrupt
+	}
+	if !bytes.Equal(crypto.B3(head[0:200]), head[200:232]) {
+		return HeadInfo{}, ErrCorrupt
+	}
+	return HeadInfo{
+		Version: binary.BigEndian.Uint16(head[8:10]),
+		Params: crypto.ArgonParams{
+			MemoryKiB: binary.BigEndian.Uint32(head[12:16]),
+			Time:      binary.BigEndian.Uint32(head[16:20]),
+			Threads:   head[20],
+		},
+		Salt:      append([]byte(nil), head[22:54]...),
+		CreatedAt: int64(binary.BigEndian.Uint64(head[192:200])),
+	}, nil
+}
+
+// UnwrapHead 用密码解出 MasterKey（32B），并校验头内公钥与派生身份一致。
+// 密码错误或头被篡改都返回 ErrPassword/ErrCorrupt，不做原因区分之外的提示。
+func UnwrapHead(head []byte, password string) ([]byte, error) {
+	info, err := ParseHead(head)
 	if err != nil {
 		return nil, err
 	}
-	if len(head) != HeaderSize || string(head[0:8]) != magic {
-		return nil, ErrCorrupt
-	}
-	if binary.BigEndian.Uint16(head[8:10]) != version {
-		return nil, ErrCorrupt
-	}
-	if !bytes.Equal(crypto.B3(head[0:200]), head[200:232]) {
-		return nil, ErrCorrupt
-	}
-	params := crypto.ArgonParams{
-		MemoryKiB: binary.BigEndian.Uint32(head[12:16]),
-		Time:      binary.BigEndian.Uint32(head[16:20]),
-		Threads:   head[20],
-	}
-	kek, err := crypto.DeriveKEK(password, head[22:54], params)
+	kek, err := crypto.DeriveKEK(password, info.Salt, info.Params)
 	if err != nil {
 		return nil, ErrPassword
 	}
 	defer crypto.Zero(kek)
-
 	master, err := crypto.UnwrapMasterKey(kek, head[54:78], head[80:128], head[0:54])
 	if err != nil {
 		return nil, ErrPassword
@@ -133,6 +151,24 @@ func Open(dir, password string) (*Vault, error) {
 	if !bytes.Equal(id.Ed25519Pub, head[128:160]) || !bytes.Equal(id.X25519Pub, head[160:192]) {
 		crypto.Zero(master)
 		return nil, ErrCorrupt
+	}
+	return master, nil
+}
+
+// Open 解锁 vault.head。
+func Open(dir, password string) (*Vault, error) {
+	head, err := os.ReadFile(filepath.Join(dir, FileName))
+	if err != nil {
+		return nil, err
+	}
+	master, err := UnwrapHead(head, password)
+	if err != nil {
+		return nil, err
+	}
+	id, err := crypto.DeriveIdentity(master)
+	if err != nil {
+		crypto.Zero(master)
+		return nil, ErrPassword
 	}
 	storeKey, _ := crypto.HKDF(master, nil, crypto.DomainStore, 32)
 	blobKey, _ := crypto.HKDF(master, nil, crypto.DomainBlob, 32)

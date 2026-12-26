@@ -2,12 +2,14 @@ package transfer
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -67,6 +69,14 @@ type Transfer struct {
 	ChunksDone  uint32    `json:"chunksDone"`
 	ChunksTotal uint32    `json:"chunksTotal"`
 	Error       *AppError `json:"error"`
+	// PeerID 是单聊归属对端 memberID（16 hex）；群聊为 nil（JSON null）。
+	PeerID *string `json:"peerId"`
+	// Thumbnail 是可选图片缩略图 data URL（大图未完成前快速展示）。
+	Thumbnail string `json:"thumbnail,omitempty"`
+	// CreatedAt 是创建时间（Unix 毫秒；FileRecord.CreatedAt 秒 * 1000）。
+	CreatedAt int64 `json:"createdAt"`
+	// SenderID 是发送者 memberID（16 hex；出站为自己）。
+	SenderID string `json:"senderId"`
 }
 
 // Config 是 Manager 的构造参数。
@@ -78,13 +88,23 @@ type Config struct {
 	FilesDir  string
 	// BlobKey 是本地 blob 包裹密钥（32B，由 Vault MasterKey 派生）。
 	BlobKey []byte
-	// ChannelKey 是当前信道密钥（用于派生 fileKey 解包 DEK）。
+	// ChannelKey 是当前信道密钥（用于旧版对称 DEK 解包）。
 	ChannelKey []byte
 	KeyID      uint32
+	// ChatPrivateKeyPEM / ChatPublicKeyPEM 是信道独立聊天 RSA 密钥：
+	// 发送方用私钥加密 DEK，接收方用公钥解密。
+	ChatPrivateKeyPEM string
+	ChatPublicKeyPEM  string
 	// MaxFileBytes 单文件上限，默认 2 GiB。
 	MaxFileBytes int64
 	// RequireManualAccept 为 true 时收到 OFFER 先入队，等 UI Accept；默认 false 自动接收。
 	RequireManualAccept bool
+	// PeerAvailable 返回目标当前是否可投递（nil 表示不限制）。
+	// 目标离线时文件传输保持 queued，待成员上线/连接恢复后自动重发 OFFER。
+	PeerAvailable func(peerID string) bool
+	// AutoReceiveMaxBytes 返回自动接收的图片/文件单文件大小上限（字节）；再由 RequireManualAccept 全局强制手动。
+	// nil 时默认 10 MiB（向后兼容）。
+	AutoReceiveMaxBytes func() int64
 	// CtrlTimeout 是等待对端 FILE_CTRL 的上限（默认 30s）。
 	CtrlTimeout time.Duration
 	// StalledAfter 是接收方无新块多久标记 stalled（默认 90s）。
@@ -93,8 +113,8 @@ type Config struct {
 	BusyRetry time.Duration
 	// EndRetryInterval 是未收到 CTRL 时重发 FILE_END 的间隔（默认 3s，应对丢包/限流）。
 	EndRetryInterval time.Duration
-	Now       func() time.Time
-	Emit      func(Transfer)
+	Now              func() time.Time
+	Emit             func(Transfer)
 	// EmitState 仅在 state 变化时回调（对应 transfer:state）；payload 为同一完整 DTO。
 	EmitState func(Transfer)
 }
@@ -123,17 +143,17 @@ func (o *outgoing) finish() {
 }
 
 type incoming struct {
-	rec      store.FileRecord
-	offer    *Offer
-	blob     *Blob
-	bm       Bitmap
-	state    string
-	accepted bool
+	rec       store.FileRecord
+	offer     *Offer
+	blob      *Blob
+	bm        Bitmap
+	state     string
+	accepted  bool
 	lastChunk time.Time
 	sinceSync int
 	bytesSync int64
-	retries  int
-	err      *AppError
+	retries   int
+	err       *AppError
 }
 
 // Manager 是单信道的文件传输状态机（发送 + 接收）。
@@ -177,7 +197,9 @@ func New(cfg Config) (*Manager, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &Manager{cfg: cfg, out: map[string]*outgoing{}, in: map[string]*incoming{}, lastState: map[string]string{}}, nil
+	m := &Manager{cfg: cfg, out: map[string]*outgoing{}, in: map[string]*incoming{}, lastState: map[string]string{}}
+	m.restorePendingOutgoing()
+	return m, nil
 }
 
 // Inbound 是 relayclient 解密后交给 transfer 的一条文件类 Data 帧。
@@ -218,8 +240,22 @@ func (m *Manager) fail(msg string) *AppError {
 	return &AppError{Code: "INTERNAL", Message: msg, Retryable: false}
 }
 
-// Send 发送一批本地文件，返回已入队的传输 DTO。不复制明文：发送时按块读取源文件。
+// Send 发送一批本地文件（群聊），返回已入队的传输 DTO。不复制明文：发送时按块读取源文件。
 func (m *Manager) Send(paths []string) ([]Transfer, error) {
+	return m.sendPaths(paths, "")
+}
+
+// SendDirect 发送一批单聊本地文件到对端 peerID（8B memberID hex）。
+// OFFER 尾部携带目标 peerID，非目标成员客户端静默忽略。
+func (m *Manager) SendDirect(peerID string, paths []string) ([]Transfer, error) {
+	peerID = strings.ToLower(strings.TrimSpace(peerID))
+	if len(mustHex(peerID)) != 8 {
+		return nil, errors.New("transfer: invalid peer id")
+	}
+	return m.sendPaths(paths, peerID)
+}
+
+func (m *Manager) sendPaths(paths []string, peerID string) ([]Transfer, error) {
 	if len(paths) == 0 {
 		return nil, errors.New("transfer: no paths")
 	}
@@ -249,8 +285,8 @@ func (m *Manager) Send(paths []string) ([]Transfer, error) {
 		}
 		var h [32]byte
 		copy(h[:], sum)
-		c := &Content{Name: filepath.Base(abs), Size: st.Size(), BLAKE3: h, src: &fileSource{f: f}}
-		tr, err := m.sendContent(c, abs)
+		c := &Content{Name: filepath.Base(abs), Size: st.Size(), BLAKE3: h, Thumbnail: makeImageThumbnail(abs), src: &fileSource{f: f}}
+		tr, err := m.sendContent(c, abs, peerID)
 		if err != nil {
 			c.Close()
 			return created, err
@@ -270,7 +306,7 @@ func (m *Manager) SendContent(c *Content) (Transfer, error) {
 		c.Close()
 		return Transfer{}, fmt.Errorf("transfer: content exceeds %d bytes", m.cfg.MaxFileBytes)
 	}
-	tr, err := m.sendContent(c, "")
+	tr, err := m.sendContent(c, "", "")
 	if err != nil {
 		c.Close()
 		return Transfer{}, err
@@ -278,7 +314,28 @@ func (m *Manager) SendContent(c *Content) (Transfer, error) {
 	return tr, nil
 }
 
-func (m *Manager) sendContent(c *Content, path string) (Transfer, error) {
+// SendDirectContent 把一份已完成内容重新加密发到单聊（peerID 为目标 memberID）。
+func (m *Manager) SendDirectContent(peerID string, c *Content) (Transfer, error) {
+	peerID = strings.ToLower(strings.TrimSpace(peerID))
+	if len(mustHex(peerID)) != 8 {
+		return Transfer{}, errors.New("transfer: invalid peer id")
+	}
+	if c == nil || c.src == nil {
+		return Transfer{}, errors.New("transfer: empty content")
+	}
+	if c.Size < 0 || c.Size > m.cfg.MaxFileBytes {
+		c.Close()
+		return Transfer{}, fmt.Errorf("transfer: content exceeds %d bytes", m.cfg.MaxFileBytes)
+	}
+	tr, err := m.sendContent(c, "", peerID)
+	if err != nil {
+		c.Close()
+		return Transfer{}, err
+	}
+	return tr, nil
+}
+
+func (m *Manager) sendContent(c *Content, path, peerID string) (Transfer, error) {
 	var fileID [16]byte
 	if _, err := rand.Read(fileID[:]); err != nil {
 		return Transfer{}, err
@@ -292,19 +349,38 @@ func (m *Manager) sendContent(c *Content, path string) (Transfer, error) {
 		chunks = uint32((c.Size + ChunkSize - 1) / ChunkSize)
 	}
 	fileKey := crypto.FileKey(m.cfg.ChannelKey, m.cfg.KeyID)
-	wrapped, err := crypto.WrapDEK(fileKey, dek, fileID[:])
-	crypto.Zero(fileKey)
-	if err != nil {
-		crypto.Zero(dek)
-		return Transfer{}, err
-	}
 	offer := &Offer{
 		FileID: fileID, Name: c.Name, Size: uint64(c.Size),
-		TotalChunks: chunks, DEKMode: DEKModeChannelFileKey, WrappedDEK: wrapped,
+		TotalChunks: chunks,
+	}
+	if m.cfg.ChatPrivateKeyPEM != "" && m.cfg.ChatPublicKeyPEM != "" {
+		wrapped, werr := crypto.WrapDEKWithPrivateKey(m.cfg.ChatPrivateKeyPEM, dek)
+		crypto.Zero(fileKey)
+		if werr != nil {
+			crypto.Zero(dek)
+			return Transfer{}, werr
+		}
+		offer.DEKMode = DEKModeChannelRSA
+		offer.RSAWrappedDEK = wrapped
+	} else {
+		wrapped, werr := crypto.WrapDEK(fileKey, dek, fileID[:])
+		crypto.Zero(fileKey)
+		if werr != nil {
+			crypto.Zero(dek)
+			return Transfer{}, werr
+		}
+		offer.DEKMode = DEKModeChannelFileKey
+		offer.WrappedDEK = wrapped
 	}
 	offer.BLAKE3 = c.BLAKE3
+	if len(c.Thumbnail) > 0 && len(c.Thumbnail) <= MaxThumbnailBytes {
+		offer.Thumbnail = append([]byte(nil), c.Thumbnail...)
+	}
+	if peerID != "" {
+		offer.PeerID = append([]byte(nil), mustHex(peerID)...)
+	}
 	rec := store.FileRecord{
-		FileID: fileID, SenderID: selfIDHex(m.cfg.Transport.SelfMemberID()),
+		FileID: fileID, SenderID: selfIDHex(m.cfg.Transport.SelfMemberID()), PeerID: peerID,
 		ChannelPK: m.cfg.ChannelPK, BlobPath: path, Size: c.Size, Chunks: chunks,
 		Bitmap: NewBitmap(chunks), State: store.FileStateSending, Dir: store.DirOut,
 		Name: c.Name, MIME: "application/octet-stream", BLAKE3: append([]byte(nil), c.BLAKE3[:]...),
@@ -315,20 +391,34 @@ func (m *Manager) sendContent(c *Content, path string) (Transfer, error) {
 		return Transfer{}, err
 	}
 	o := &outgoing{rec: rec, offer: offer, dek: dek, path: path, src: c.src, sent: NewBitmap(chunks), state: StateOffering, lastCtrl: m.cfg.Now()}
+	if !m.canDeliver(peerID) {
+		o.state = StateQueued
+		o.rec.State = store.FileStateQueued
+	}
 	m.mu.Lock()
 	id := transferID(fileID)
 	m.out[id] = o
 	m.mu.Unlock()
-	if err := m.sendOffer(id); err != nil {
+	if o.state == StateQueued {
+		_ = m.cfg.Store.UpsertFile(o.rec)
 		m.mu.Lock()
-		o.state = StateFailed
-		o.err = m.fail("发送文件邀请失败")
-		o.finish()
 		snapshot := m.snapshotOutLocked(o)
 		m.mu.Unlock()
-		_ = c.Close()
 		m.emit(snapshot)
-		return Transfer{}, err
+		return snapshot, nil
+	}
+	if err := m.sendOffer(id); err != nil {
+		// 会话不可用/对方离线：保持待发送（queued），上线后自动重发 OFFER，不直接判失败。
+		m.mu.Lock()
+		o.state = StateQueued
+		o.rec.State = store.FileStateQueued
+		o.lastCtrl = m.cfg.Now()
+		snapshot := m.snapshotOutLocked(o)
+		recQueued := o.rec
+		m.mu.Unlock()
+		_ = m.cfg.Store.UpsertFile(recQueued)
+		m.emit(snapshot)
+		return snapshot, nil
 	}
 	m.mu.Lock()
 	rec = o.rec
@@ -336,6 +426,117 @@ func (m *Manager) sendContent(c *Content, path string) (Transfer, error) {
 	m.mu.Unlock()
 	m.emit(snapshot)
 	return snapshot, nil
+}
+
+// canDeliver 判断目标当前是否可投递（未配置判定函数时默认可投递）。
+func (m *Manager) canDeliver(peerID string) bool {
+	if m.cfg.PeerAvailable == nil {
+		return true
+	}
+	return m.cfg.PeerAvailable(peerID)
+}
+
+// FlushQueued 在成员上线/连接恢复时重发排队中的 OFFER。
+func (m *Manager) FlushQueued() {
+	m.mu.Lock()
+	ids := make([]string, 0)
+	for id, o := range m.out {
+		if o.state != StateQueued || !m.canDeliver(o.rec.PeerID) {
+			continue
+		}
+		o.state = StateOffering
+		o.lastCtrl = m.cfg.Now()
+		ids = append(ids, id)
+	}
+	m.mu.Unlock()
+	for _, id := range ids {
+		m.mu.Lock()
+		o := m.out[id]
+		if o == nil {
+			m.mu.Unlock()
+			continue
+		}
+		snapshot := m.snapshotOutLocked(o)
+		m.mu.Unlock()
+		m.emit(snapshot)
+		if err := m.sendOffer(id); err != nil {
+			m.mu.Lock()
+			if cur := m.out[id]; cur != nil && cur.state == StateOffering {
+				cur.state = StateQueued
+				cur.rec.State = store.FileStateQueued
+				snap := m.snapshotOutLocked(cur)
+				rec := cur.rec
+				m.mu.Unlock()
+				_ = m.cfg.Store.UpsertFile(rec)
+				m.emit(snap)
+				continue
+			}
+			m.mu.Unlock()
+		}
+	}
+}
+
+// restorePendingOutgoing 从持久化记录恢复未完成的出站文件（重启/重连后续传）。
+func (m *Manager) restorePendingOutgoing() {
+	recs, err := m.cfg.Store.ListFiles(m.cfg.ChannelPK)
+	if err != nil {
+		return
+	}
+	for _, rec := range recs {
+		if rec.Dir != store.DirOut || (rec.State != store.FileStateSending && rec.State != store.FileStateQueued) {
+			continue
+		}
+		if rec.BlobPath == "" {
+			continue
+		}
+		st, serr := os.Stat(rec.BlobPath)
+		if serr != nil || !st.Mode().IsRegular() || st.Size() != rec.Size {
+			continue
+		}
+		f, oerr := os.Open(rec.BlobPath)
+		if oerr != nil {
+			continue
+		}
+		dek := make([]byte, 32)
+		if _, rerr := rand.Read(dek); rerr != nil {
+			_ = f.Close()
+			continue
+		}
+		offer := &Offer{FileID: rec.FileID, Name: rec.Name, Size: uint64(rec.Size), TotalChunks: rec.Chunks}
+		copy(offer.BLAKE3[:], rec.BLAKE3)
+		offer.Thumbnail = makeImageThumbnail(rec.BlobPath)
+		ok := true
+		if m.cfg.ChatPrivateKeyPEM != "" && m.cfg.ChatPublicKeyPEM != "" {
+			wrapped, werr := crypto.WrapDEKWithPrivateKey(m.cfg.ChatPrivateKeyPEM, dek)
+			if werr != nil {
+				ok = false
+			} else {
+				offer.DEKMode = DEKModeChannelRSA
+				offer.RSAWrappedDEK = wrapped
+			}
+		} else {
+			fileKey := crypto.FileKey(m.cfg.ChannelKey, m.cfg.KeyID)
+			wrapped, werr := crypto.WrapDEK(fileKey, dek, rec.FileID[:])
+			crypto.Zero(fileKey)
+			if werr != nil {
+				ok = false
+			} else {
+				offer.DEKMode = DEKModeChannelFileKey
+				offer.WrappedDEK = wrapped
+			}
+		}
+		if !ok {
+			crypto.Zero(dek)
+			_ = f.Close()
+			continue
+		}
+		if rec.PeerID != "" {
+			offer.PeerID = append([]byte(nil), mustHex(rec.PeerID)...)
+		}
+		id := transferID(rec.FileID)
+		rec.State = store.FileStateQueued
+		m.out[id] = &outgoing{rec: rec, offer: offer, dek: dek, path: rec.BlobPath, src: &fileSource{f: f}, sent: NewBitmap(rec.Chunks), state: StateQueued, lastCtrl: m.cfg.Now()}
+	}
 }
 
 func hashFile(path string) ([]byte, error) {
@@ -416,22 +617,41 @@ func (m *Manager) HandleInbound(in Inbound) {
 	}
 }
 
+// unwrapOfferDEK 按 OFFER.dekMode 解包文件 DEK：RSA 模式用信道公钥解，旧模式用信道 fileKey 解。
+func (m *Manager) unwrapOfferDEK(offer *Offer, keyID uint32) ([]byte, error) {
+	if offer.DEKMode == DEKModeChannelRSA {
+		if m.cfg.ChatPublicKeyPEM == "" {
+			return nil, errors.New("transfer: missing chat public key")
+		}
+		return crypto.UnwrapDEKWithPublicKey(m.cfg.ChatPublicKeyPEM, offer.RSAWrappedDEK)
+	}
+	fileKey := crypto.FileKey(m.cfg.ChannelKey, keyID)
+	defer crypto.Zero(fileKey)
+	return crypto.UnwrapDEK(fileKey, offer.WrappedDEK, offer.FileID[:])
+}
+
 func (m *Manager) handleOffer(in Inbound) {
 	offer, err := ParseOffer(in.Payload)
 	if err != nil {
-		return
-	}
-	if err := offer.Validate(m.cfg.MaxFileBytes); err != nil {
-		_ = m.cfg.Transport.SendFileData(wire.KindFileCtrl, MarshalCtrl(offer.FileID, CtrlReject, nil), in.SenderID)
 		return
 	}
 	if len(in.SenderID) != 8 {
 		return
 	}
 	senderHex := selfIDHex(in.SenderID)
-	fileKey := crypto.FileKey(m.cfg.ChannelKey, in.KeyID)
-	dek, err := crypto.UnwrapDEK(fileKey, offer.WrappedDEK, offer.FileID[:])
-	crypto.Zero(fileKey)
+	// 单聊归属：OFFER 携带 8B 目标 memberID 时，只有目标成员处理并归属到与发送者的单聊。
+	peer := ""
+	if len(offer.PeerID) == 8 {
+		if selfIDHex(offer.PeerID) != selfIDHex(m.cfg.Transport.SelfMemberID()) {
+			return
+		}
+		peer = senderHex
+	}
+	if err := offer.Validate(m.cfg.MaxFileBytes); err != nil {
+		_ = m.cfg.Transport.SendFileData(wire.KindFileCtrl, MarshalCtrl(offer.FileID, CtrlReject, nil), in.SenderID)
+		return
+	}
+	dek, err := m.unwrapOfferDEK(offer, in.KeyID)
 	if err != nil {
 		_ = m.cfg.Transport.SendFileData(wire.KindFileCtrl, MarshalCtrl(offer.FileID, CtrlReject, nil), in.SenderID)
 		return
@@ -441,9 +661,44 @@ func (m *Manager) handleOffer(in Inbound) {
 	id := transferID(offer.FileID)
 	m.mu.Lock()
 	if ex := m.in[id]; ex != nil {
-		m.mu.Unlock()
-		_ = m.cfg.Transport.SendFileData(wire.KindFileCtrl, MarshalCtrl(offer.FileID, CtrlBusy, nil), in.SenderID)
-		return
+		if ex.rec.SenderID != senderHex {
+			m.mu.Unlock()
+			_ = m.cfg.Transport.SendFileData(wire.KindFileCtrl, MarshalCtrl(offer.FileID, CtrlBusy, nil), in.SenderID)
+			return
+		}
+		if ex.state == StateDone {
+			m.mu.Unlock()
+			_ = m.cfg.Transport.SendFileData(wire.KindFileCtrl, MarshalCtrl(offer.FileID, CtrlDone, nil), in.SenderID)
+			return
+		}
+		if ex.state == StateFailed {
+			// 校验失败后的新 OFFER：丢弃旧状态，按全新传输重建。
+			delete(m.in, id)
+			oldBlob := ex.blob
+			m.mu.Unlock()
+			if oldBlob != nil {
+				_ = oldBlob.Discard()
+			}
+			m.discardIncomingRecord(senderHex, offer.FileID)
+			m.mu.Lock()
+		} else if ex.accepted {
+			// 重复 OFFER（如 stalled 后对端重试）：按当前位图回应缺失块续传，
+			// 不能回 busy，否则发送方与接收方会互相等待（docs/03 §7）。
+			ex.state = StateTransferring
+			ex.lastChunk = m.cfg.Now()
+			ex.err = nil
+			missing := ex.bm.Missing(ex.offer.TotalChunks)
+			snapshot := m.snapshotInLocked(ex)
+			m.mu.Unlock()
+			m.emit(snapshot)
+			_ = m.cfg.Transport.SendFileData(wire.KindFileCtrl, MarshalCtrl(offer.FileID, CtrlAccept, missing), in.SenderID)
+			return
+		} else {
+			// 等待手动确认期间重复 OFFER：保持排队，等 UI Accept。
+			m.mu.Unlock()
+			_ = m.cfg.Transport.SendFileData(wire.KindFileCtrl, MarshalCtrl(offer.FileID, CtrlBusy, nil), in.SenderID)
+			return
+		}
 	}
 	rec, err := m.cfg.Store.GetFile(senderHex, offer.FileID[:])
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -504,12 +759,8 @@ func (m *Manager) handleOffer(in Inbound) {
 		// .part 已丢失/损坏：位图不可信，从零开始（docs/04 §5）。
 		bm = NewBitmap(offer.TotalChunks)
 	}
-	if resume && !blob.Resumed() {
-		// .part 已丢失/损坏：位图不可信，从零开始（docs/04 §5）。
-		bm = NewBitmap(offer.TotalChunks)
-	}
 	rec = &store.FileRecord{
-		FileID: offer.FileID, SenderID: senderHex, ChannelPK: m.cfg.ChannelPK,
+		FileID: offer.FileID, SenderID: senderHex, PeerID: peer, ChannelPK: m.cfg.ChannelPK,
 		BlobPath: blob.part, Size: int64(offer.Size), Chunks: offer.TotalChunks,
 		Bitmap: bm, State: store.FileStateReceiving, Dir: store.DirIn,
 		Name: offer.Name, MIME: "application/octet-stream", BLAKE3: append([]byte(nil), offer.BLAKE3[:]...),
@@ -526,6 +777,11 @@ func (m *Manager) handleOffer(in Inbound) {
 	it := &incoming{rec: *rec, offer: offer, blob: blob, bm: bm, state: StateQueued, lastChunk: m.cfg.Now()}
 	m.in[id] = it
 	accept := !m.cfg.RequireManualAccept
+	if accept && m.cfg.AutoReceiveMaxBytes != nil {
+		if limit := m.cfg.AutoReceiveMaxBytes(); limit > 0 && int64(offer.Size) > limit {
+			accept = false
+		}
+	}
 	if accept {
 		it.accepted = true
 		it.state = StateTransferring
@@ -552,7 +808,7 @@ func (m *Manager) handleChunk(in Inbound) {
 	id := transferID(fileID)
 	m.mu.Lock()
 	it := m.in[id]
-	if it == nil || !it.accepted {
+	if it == nil || !it.accepted || selfIDHex(in.SenderID) != it.rec.SenderID {
 		m.mu.Unlock()
 		return
 	}
@@ -569,9 +825,7 @@ func (m *Manager) handleChunk(in Inbound) {
 	bm := it.bm
 	m.mu.Unlock()
 
-	fileKey := crypto.FileKey(m.cfg.ChannelKey, in.KeyID)
-	dek, err := crypto.UnwrapDEK(fileKey, offer.WrappedDEK, offer.FileID[:])
-	crypto.Zero(fileKey)
+	dek, err := m.unwrapOfferDEK(offer, in.KeyID)
 	if err != nil {
 		return
 	}
@@ -625,7 +879,7 @@ func (m *Manager) handleEnd(in Inbound) {
 	id := transferID(fileID)
 	m.mu.Lock()
 	it := m.in[id]
-	if it == nil {
+	if it == nil || selfIDHex(in.SenderID) != it.rec.SenderID {
 		m.mu.Unlock()
 		return
 	}
@@ -762,7 +1016,7 @@ func (m *Manager) handleCtrl(in Inbound) {
 			_ = m.cfg.Store.UpsertFile(rec)
 			m.emit(snapshot)
 		}
-		if it != nil {
+		if it != nil && selfIDHex(in.SenderID) == it.rec.SenderID {
 			m.cancelIncoming(it, c.FileID, in.SenderID, false)
 		}
 	case CtrlBusy:
@@ -854,6 +1108,12 @@ func (m *Manager) sendRanges(id string, ranges []Range) {
 			sendErr.Store(msg)
 		}
 	}
+	// 持续发送节流：中继默认入向限流 5 MiB/s/50 fps、单连接出向 5 MiB/s；
+	// 前 10 块（~2.5MiB）走突发，之后每块至少间隔 60ms（≈ 4.2MiB/s），避免被限流丢块或接收方慢消费者断连。
+	const paceBurst = 10
+	const paceInterval = 65 * time.Millisecond
+	startPaced := time.Now()
+	var pacedSent atomic.Int64
 	var wg sync.WaitGroup
 	workers := 4 // 协议 §7：每个文件最多 4 个在途块
 	for w := 0; w < workers; w++ {
@@ -891,6 +1151,11 @@ func (m *Manager) sendRanges(id string, ranges []Range) {
 					continue
 				}
 				payload := MarshalChunk(offer.FileID, i, offer.TotalChunks, ct)
+				if n := pacedSent.Add(1); n > paceBurst {
+					if wait := time.Duration(n-paceBurst)*paceInterval - time.Since(startPaced); wait > 0 {
+						time.Sleep(wait)
+					}
+				}
 				if err := m.cfg.Transport.SendFileData(wire.KindFileChunk, payload, nil); err != nil {
 					setErr("发送文件块失败")
 					continue
@@ -900,6 +1165,7 @@ func (m *Manager) sendRanges(id string, ranges []Range) {
 				if o2 != nil {
 					o2.sent.Set(i)
 					o2.rec.Bitmap = o2.sent.Clone()
+					o2.lastCtrl = m.cfg.Now()
 					if o2.sent.Count()%16 == 0 {
 						snapshot := m.snapshotOutLocked(o2)
 						m.mu.Unlock()
@@ -1227,15 +1493,28 @@ func (m *Manager) Sweep() {
 	var retryEnd [][16]byte
 	m.mu.Lock()
 	for _, o := range m.out {
+		if o.state == StateQueued {
+			continue
+		}
+		// 目标离线/信道内无其他在线成员：不消耗超时，回到 queued 等上线后重发。
+		if !m.canDeliver(o.rec.PeerID) {
+			if o.state == StateOffering {
+				o.state = StateQueued
+				o.rec.State = store.FileStateQueued
+				emit = append(emit, m.snapshotOutLocked(o))
+				persist = append(persist, o.rec)
+			}
+			continue
+		}
 		if o.state == StateVerifying && now.Sub(o.lastCtrl) > m.cfg.EndRetryInterval {
 			if o.endTries >= 10 {
-			o.state = StateFailed
-			o.rec.State = store.FileStateFailed
-			o.err = m.fail("对端无响应，传输超时")
-			o.finish()
-			emit = append(emit, m.snapshotOutLocked(o))
-			persist = append(persist, o.rec)
-			continue
+				o.state = StateFailed
+				o.rec.State = store.FileStateFailed
+				o.err = m.fail("对端无响应，传输超时")
+				o.finish()
+				emit = append(emit, m.snapshotOutLocked(o))
+				persist = append(persist, o.rec)
+				continue
 			}
 			o.endTries++
 			o.lastCtrl = now
@@ -1280,6 +1559,7 @@ func (m *Manager) Sweep() {
 	for _, fileID := range retryEnd {
 		_ = m.cfg.Transport.SendFileData(wire.KindFileEnd, MarshalEnd(fileID), nil)
 	}
+	m.FlushQueued()
 }
 
 func (m *Manager) selfHex() string { return selfIDHex(m.cfg.Transport.SelfMemberID()) }
@@ -1290,7 +1570,11 @@ func (m *Manager) snapshotOutLocked(o *outgoing) Transfer {
 	if bytesDone > o.rec.Size {
 		bytesDone = o.rec.Size
 	}
-	return m.transferOf(o.rec, o.state, bytesDone, uint32(sent), o.err)
+	t := m.transferOf(o.rec, o.state, bytesDone, uint32(sent), o.err)
+	if o.offer != nil {
+		t.Thumbnail = thumbnailDataURL(o.offer.Thumbnail)
+	}
+	return t
 }
 
 func (m *Manager) snapshotInLocked(it *incoming) Transfer {
@@ -1299,7 +1583,18 @@ func (m *Manager) snapshotInLocked(it *incoming) Transfer {
 	if bytesDone > it.rec.Size {
 		bytesDone = it.rec.Size
 	}
-	return m.transferOf(it.rec, it.state, bytesDone, uint32(done), it.err)
+	t := m.transferOf(it.rec, it.state, bytesDone, uint32(done), it.err)
+	if it.offer != nil {
+		t.Thumbnail = thumbnailDataURL(it.offer.Thumbnail)
+	}
+	return t
+}
+
+func thumbnailDataURL(b []byte) string {
+	if len(b) == 0 {
+		return ""
+	}
+	return "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(b)
 }
 
 func (m *Manager) transferOf(rec store.FileRecord, state string, bytesDone int64, chunksDone uint32, e *AppError) Transfer {
@@ -1311,6 +1606,15 @@ func (m *Manager) transferOf(rec store.FileRecord, state string, bytesDone int64
 	if len(rec.MessageID) == 16 {
 		msgID = hex.EncodeToString(rec.MessageID)
 	}
+	var peerID *string
+	if rec.PeerID != "" {
+		peer := rec.PeerID
+		peerID = &peer
+	}
+	senderID := rec.SenderID
+	if senderID == "" {
+		senderID = m.selfHex()
+	}
 	return Transfer{
 		ID: transferID(rec.FileID), ChannelID: m.cfg.ChannelID, MessageID: msgID,
 		File: FileInfo{
@@ -1318,7 +1622,8 @@ func (m *Manager) transferOf(rec store.FileRecord, state string, bytesDone int64
 			MIME: rec.MIME, BLAKE3: hex.EncodeToString(rec.BLAKE3), TotalChunks: rec.Chunks,
 		},
 		Direction: dir, State: state, BytesDone: bytesDone, BytesTotal: rec.Size,
-		ChunksDone: chunksDone, ChunksTotal: rec.Chunks, Error: e,
+		ChunksDone: chunksDone, ChunksTotal: rec.Chunks, Error: e, PeerID: peerID,
+		CreatedAt: rec.CreatedAt * 1000, SenderID: senderID,
 	}
 }
 
@@ -1330,6 +1635,8 @@ func stateFromRecord(rec store.FileRecord) string {
 		return StateFailed
 	case store.FileStateCanceled:
 		return StateCanceled
+	case store.FileStateQueued:
+		return StateQueued
 	case store.FileStateSending:
 		return StateOffering
 	default:

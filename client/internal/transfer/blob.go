@@ -285,7 +285,7 @@ func (b *Blob) Finish() (string, error) {
 		// Windows 下目标存在时 Rename 失败：先删除再重命名。
 		_ = os.Remove(b.final)
 		if err2 := os.Rename(b.part, b.final); err2 != nil {
-			return "", err
+			return "", err2
 		}
 	}
 	syncDir(filepath.Dir(b.final))

@@ -80,6 +80,17 @@ func (s *Store) ChannelKeyIDs(channelPK int64) ([]uint32, error) {
 	return out, rows.Err()
 }
 
+// FirstChannelKeyID 返回信道最早入厓的密钥版本（用于稳定推导 join verifier）。
+// 轮换只换消息加密钥，不改变中继上的原始 verifier_seed。
+func (s *Store) FirstChannelKeyID(channelPK int64) (uint32, error) {
+	var id uint32
+	err := s.db.QueryRow(`SELECT key_id FROM channel_keys WHERE channel_pk=? ORDER BY created_at ASC, rowid ASC LIMIT 1`, channelPK).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	return id, err
+}
+
 // PutMeta 写入库级元数据（值用 StoreKey 加密，key 名为明文索引）。
 // 允许写入轮换 epoch、pending 标记、owner memberID 等；禁止在 key 名中携带秘密。
 func (s *Store) PutMeta(key string, value []byte) error {

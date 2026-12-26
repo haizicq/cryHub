@@ -3,8 +3,11 @@ package relay_test
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
+	"fmt"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -185,6 +188,11 @@ func (c *client) sendLeave() {
 	c.send(&wirepb.ClientFrame{Seq: c.nextSeq(), Body: &wirepb.ClientFrame_Leave{Leave: &wirepb.Leave{Reason: 0}}})
 }
 
+func (c *client) sendRosterRequest() {
+	c.t.Helper()
+	c.send(&wirepb.ClientFrame{Seq: c.nextSeq(), Body: &wirepb.ClientFrame_RosterRequest{RosterRequest: &wirepb.RosterRequest{}}})
+}
+
 // waitFor 跳过不匹配的帧，直到匹配或失败。
 func (c *client) waitFor(d time.Duration, match func(*wirepb.ServerFrame) bool, what string) *wirepb.ServerFrame {
 	c.t.Helper()
@@ -196,6 +204,16 @@ func (c *client) waitFor(d time.Duration, match func(*wirepb.ServerFrame) bool, 
 				return f
 			}
 		case <-c.term:
+			// 服务端可能先发错误帧再关流：pump 已把帧放进缓冲，
+			// 此时 term 与 frames 同时就绪，必须先排干已缓冲帧。
+			select {
+			case f := <-c.frames:
+				if match(f) {
+					return f
+				}
+				continue
+			default:
+			}
 			c.t.Fatalf("stream ended while waiting for %s: %v", what, c.err())
 		case <-deadline:
 			c.t.Fatalf("timeout waiting for %s", what)
@@ -589,6 +607,176 @@ func TestSessionTargetForbidden(t *testing.T) {
 	b.expectNoData(300 * time.Millisecond)
 }
 
+// 附加：Data.msg_id 必须 16B；长度不符丢弃并计数，不回错误、不断流（docs/03 §3.3）。
+func TestSessionInvalidMsgIDDropped(t *testing.T) {
+	s := startServer(t, hub.DefaultLimits())
+	seed := testSeed()
+	idA := newIdent(t, 0x61)
+	idB := newIdent(t, 0x62)
+
+	a := s.dial(t)
+	joinOK(t, a, idA, testChannel, seed, true)
+	b := s.dial(t)
+	joinOK(t, b, idB, testChannel, seed, false)
+
+	bad := newData(idA, testChannel, wire.KindText, nil, []byte("cipher"))
+	bad.MsgId = bytes.Repeat([]byte{0x11}, 15)
+	a.sendData(bad)
+	b.expectNoData(300 * time.Millisecond)
+
+	// 不断流：后续正常 Ping 仍可用
+	a.sendPing(2024)
+	f := a.waitFor(recvTimeout, func(f *wirepb.ServerFrame) bool { return f.GetPong() != nil }, "pong")
+	if f.GetPong().GetTs() != 2024 {
+		t.Fatalf("pong ts = %d", f.GetPong().GetTs())
+	}
+}
+
+// 附加：Data.target_id 长度必须 8B；长度不符按 2006 处理（同连接 10s 内最多一条，不断流）。
+func TestSessionInvalidTargetIDLength(t *testing.T) {
+	s := startServer(t, hub.DefaultLimits())
+	seed := testSeed()
+	idA := newIdent(t, 0x63)
+	idB := newIdent(t, 0x64)
+
+	a := s.dial(t)
+	joinOK(t, a, idA, testChannel, seed, true)
+	b := s.dial(t)
+	joinOK(t, b, idB, testChannel, seed, false)
+
+	bad := newData(idA, testChannel, wire.KindRead, bytes.Repeat([]byte{0x11}, 7), []byte("cipher"))
+	a.sendData(bad)
+	a.expectError(wire.CodeTargetForbidden)
+	b.expectNoData(300 * time.Millisecond)
+
+	a.sendPing(3030)
+	f := a.waitFor(recvTimeout, func(f *wirepb.ServerFrame) bool { return f.GetPong() != nil }, "pong")
+	if f.GetPong().GetTs() != 3030 {
+		t.Fatalf("pong ts = %d", f.GetPong().GetTs())
+	}
+}
+
+// 单聊：合法 DIRECT_TEXT(12) 只投递给 target 成员，同信道其他成员收不到。
+func TestSessionDirectTextDelivery(t *testing.T) {
+	s := startServer(t, hub.DefaultLimits())
+	seed := testSeed()
+	idA := newIdent(t, 0x81)
+	idB := newIdent(t, 0x82)
+	idC := newIdent(t, 0x83)
+
+	a := s.dial(t)
+	joinOK(t, a, idA, testChannel, seed, true)
+	b := s.dial(t)
+	joinOK(t, b, idB, testChannel, seed, false)
+	c := s.dial(t)
+	joinOK(t, c, idC, testChannel, seed, false)
+
+	dm := newData(idA, testChannel, wire.KindDirectText, idB.memberID, []byte("cipher-dm"))
+	a.sendData(dm)
+	a.expectAck(wire.AckAccepted)
+
+	got := b.expectData()
+	if got.GetKind() != wire.KindDirectText || !bytes.Equal(got.GetTargetId(), idB.memberID) || !bytes.Equal(got.GetSenderId(), idA.memberID) {
+		t.Fatalf("unexpected direct frame: kind=%d target=%x sender=%x", got.GetKind(), got.GetTargetId(), got.GetSenderId())
+	}
+	c.expectNoData(300 * time.Millisecond)
+}
+
+// 单聊目标不在本信道（错 target）→ AckNoPeer，不给任何人投递。
+func TestSessionDirectTextWrongTarget(t *testing.T) {
+	s := startServer(t, hub.DefaultLimits())
+	seed := testSeed()
+	idA := newIdent(t, 0x84)
+	idB := newIdent(t, 0x85)
+	a := s.dial(t)
+	joinOK(t, a, idA, testChannel, seed, true)
+	b := s.dial(t)
+	joinOK(t, b, idB, testChannel, seed, false)
+
+	ghost := bytes.Repeat([]byte{0x9E}, 8)
+	a.sendData(newData(idA, testChannel, wire.KindDirectText, ghost, []byte("cipher-dm")))
+	a.expectAck(wire.AckNoPeer)
+	b.expectNoData(300 * time.Millisecond)
+}
+
+// 伪造 target：单聊 target 等于 sender 自己 / 缺 target，一律 2006 且不投递。
+func TestSessionDirectTextForgedTarget(t *testing.T) {
+	cases := []struct {
+		name   string
+		target func(idA *ident) []byte
+	}{
+		{"self target", func(idA *ident) []byte { return idA.memberID }},
+		{"missing target", func(*ident) []byte { return nil }},
+		{"short target", func(*ident) []byte { return bytes.Repeat([]byte{0x01}, 7) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := startServer(t, hub.DefaultLimits())
+			seed := testSeed()
+			idA := newIdent(t, 0x86)
+			idB := newIdent(t, 0x87)
+			a := s.dial(t)
+			joinOK(t, a, idA, testChannel, seed, true)
+			b := s.dial(t)
+			joinOK(t, b, idB, testChannel, seed, false)
+
+			a.sendData(newData(idA, testChannel, wire.KindDirectText, tc.target(idA), []byte("cipher-dm")))
+			a.expectError(wire.CodeTargetForbidden)
+			b.expectNoData(250 * time.Millisecond)
+		})
+	}
+}
+
+// 非白名单 kind 携带 target（含文件类 kind，单聊禁止携带文件帧）→ 2006，不投递。
+func TestSessionForbiddenKindWithTarget(t *testing.T) {
+	for _, kind := range []uint32{wire.KindFileOffer, wire.KindFileChunk, wire.KindFileEnd, wire.KindTyping, wire.KindChannelMeta} {
+		t.Run(fmt.Sprintf("kind=%d", kind), func(t *testing.T) {
+			s := startServer(t, hub.DefaultLimits())
+			seed := testSeed()
+			idA := newIdent(t, 0x88)
+			idB := newIdent(t, 0x89)
+			a := s.dial(t)
+			joinOK(t, a, idA, testChannel, seed, true)
+			b := s.dial(t)
+			joinOK(t, b, idB, testChannel, seed, false)
+
+			a.sendData(newData(idA, testChannel, kind, idB.memberID, []byte("cipher")))
+			a.expectError(wire.CodeTargetForbidden)
+			b.expectNoData(250 * time.Millisecond)
+		})
+	}
+}
+
+// 跨信道：单聊 target 只能是本信道成员，不能命中其他信道的同 memberID；
+// 且把 Data.channel_id 改为其他信道时按 NOT_REGISTERED 拒绝并断流。
+func TestSessionDirectTextCrossChannel(t *testing.T) {
+	s := startServer(t, hub.DefaultLimits())
+	seed := testSeed()
+	seed2 := bytes.Repeat([]byte{0x6B}, 32)
+	idA := newIdent(t, 0x8A)
+	idB := newIdent(t, 0x8B)
+	idC := newIdent(t, 0x8C)
+
+	a := s.dial(t)
+	joinOK(t, a, idA, testChannel, seed, true)
+	b := s.dial(t)
+	joinOK(t, b, idB, testChannel, seed, false)
+	c := s.dial(t)
+	joinOK(t, c, idC, testChannel2, seed2, true)
+
+	// C 不在 channel1：A 在 channel1 定向 C → AckNoPeer，C 收不到。
+	a.sendData(newData(idA, testChannel, wire.KindDirectText, idC.memberID, []byte("cipher-cross")))
+	a.expectAck(wire.AckNoPeer)
+	c.expectNoData(300 * time.Millisecond)
+
+	// 把 channel_id 改成 channel2 注入 → NOT_REGISTERED 并断流，C 仍收不到。
+	a.sendData(newData(idA, testChannel2, wire.KindDirectText, idC.memberID, []byte("cipher-cross")))
+	a.expectError(wire.CodeNotRegistered)
+	a.expectStreamEnd(recvTimeout)
+	c.expectNoData(300 * time.Millisecond)
+	b.expectNoData(100 * time.Millisecond)
+}
+
 // 7. 未 Hello 直接 Data → NOT_REGISTERED，断开
 func TestSessionDataBeforeHello(t *testing.T) {
 	s := startServer(t, hub.DefaultLimits())
@@ -788,6 +976,36 @@ func TestSessionTargetedNoPeer(t *testing.T) {
 	a.expectAck(wire.AckNoPeer)
 }
 
+// 附加：RosterRequest 返回本信道在线成员快照（含自己与另一成员，服务端不落盘）
+func TestSessionRosterRequest(t *testing.T) {
+	s := startServer(t, hub.DefaultLimits())
+	seed := testSeed()
+	idA := newIdent(t, 0x5B)
+	idB := newIdent(t, 0x5C)
+
+	a := s.dial(t)
+	joinOK(t, a, idA, testChannel, seed, true)
+	b := s.dial(t)
+	joinOK(t, b, idB, testChannel, seed, false)
+
+	a.sendRosterRequest()
+	f := a.waitFor(recvTimeout, func(f *wirepb.ServerFrame) bool { return f.GetRoster() != nil }, "roster")
+	roster := f.GetRoster()
+	if len(roster.GetRoster()) != 2 {
+		t.Fatalf("roster size = %d, want 2", len(roster.GetRoster()))
+	}
+	seen := map[string]bool{}
+	for _, m := range roster.GetRoster() {
+		seen[hex.EncodeToString(m.GetMemberId())] = true
+		if m.GetStatus() != wire.PresenceOnline {
+			t.Fatalf("status = %d", m.GetStatus())
+		}
+	}
+	if !seen[hex.EncodeToString(idA.memberID)] || !seen[hex.EncodeToString(idB.memberID)] {
+		t.Fatalf("roster missing member: %v", seen)
+	}
+}
+
 // 附加：Leave 优雅关流；Ping/Pong 原样回显
 func TestSessionLeaveAndPing(t *testing.T) {
 	s := startServer(t, hub.DefaultLimits())
@@ -932,4 +1150,38 @@ func waitPeers(t *testing.T, s *testServer, want int) {
 	}
 	_, peers := s.h.Counts()
 	t.Fatalf("peers = %d, want %d", peers, want)
+}
+
+// TestHandshakeTimeout 验证 limits.handshake_timeout 被真正执行（docs/07 §8：10s，测试缩短）。
+func TestHandshakeTimeout(t *testing.T) {
+	l := hub.DefaultLimits()
+	l.HandshakeTimeout = 150 * time.Millisecond
+	ts := startServer(t, l)
+
+	stream, _ := ts.newStream(t)
+	done := make(chan error, 1)
+	go func() {
+		_, err := stream.Recv()
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("server should close the stream on handshake timeout")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("handshake timeout not enforced: stream still open")
+	}
+
+	var buf bytes.Buffer
+	if err := ts.h.WriteMetrics(&buf); err != nil {
+		t.Fatalf("WriteMetrics: %v", err)
+	}
+	if !strings.Contains(buf.String(), `cryhub_dropped_total{reason="handshake_timeout"} 1`) {
+		t.Fatalf("missing handshake_timeout drop:\n%s", buf.String())
+	}
+	if _, peers := ts.h.Counts(); peers != 0 {
+		t.Fatalf("peers = %d, want 0 after handshake timeout", peers)
+	}
 }

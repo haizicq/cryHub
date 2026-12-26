@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"crypto/rand"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
@@ -38,7 +39,7 @@ func TestFileRecordRoundTripAndEncryption(t *testing.T) {
 	var fileID [16]byte
 	fileID[0] = 42
 	rec := FileRecord{
-		FileID: fileID, SenderID: "0011223344556677", ChannelPK: 1,
+		FileID: fileID, SenderID: "0011223344556677", PeerID: "8899aabbccddeeff", ChannelPK: 1,
 		BlobPath: "/tmp/x.bin", Size: 300000, Chunks: 2,
 		Bitmap: []byte{0x01}, State: FileStateReceiving, Dir: DirIn,
 		Name: "机密报告.pdf", MIME: "application/pdf",
@@ -51,7 +52,7 @@ func TestFileRecordRoundTripAndEncryption(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Name != rec.Name || got.MIME != rec.MIME || got.Size != rec.Size || got.Chunks != rec.Chunks {
+	if got.Name != rec.Name || got.MIME != rec.MIME || got.Size != rec.Size || got.Chunks != rec.Chunks || got.PeerID != rec.PeerID {
 		t.Fatalf("mismatch: %+v", got)
 	}
 	if !bytes.Equal(got.Bitmap, rec.Bitmap) || !bytes.Equal(got.MessageID, rec.MessageID) {
@@ -90,5 +91,64 @@ func TestFileRecordRoundTripAndEncryption(t *testing.T) {
 	}
 	if err := s.UpdateFileProgress(rec.SenderID, fileID[:], nil, 0); err != ErrNotFound {
 		t.Fatalf("expected ErrNotFound on update, got %v", err)
+	}
+}
+
+func TestOldStoreMigrationAddsFilesPeerIDColumn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old-files.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 旧版 files 表没有 peer_id 列。
+	if _, err := db.Exec(`CREATE TABLE files (
+		id INTEGER PRIMARY KEY,
+		file_id BLOB NOT NULL,
+		sender_id TEXT NOT NULL,
+		channel_pk INTEGER NOT NULL,
+		blob_path TEXT NOT NULL,
+		size INTEGER NOT NULL,
+		chunks INTEGER NOT NULL,
+		bitmap BLOB NOT NULL,
+		state INTEGER NOT NULL,
+		dir INTEGER NOT NULL,
+		message_id BLOB,
+		name_ct BLOB NOT NULL,
+		mime_ct BLOB,
+		blake3 BLOB,
+		created_at INTEGER NOT NULL,
+		UNIQUE (sender_id, file_id)
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	s, err := Open(path, testKey())
+	if err != nil {
+		t.Fatalf("open old store: %v", err)
+	}
+	defer s.Close()
+	var fileID [16]byte
+	fileID[0] = 7
+	rec := FileRecord{
+		FileID: fileID, SenderID: "0011223344556677", ChannelPK: 1,
+		BlobPath: "/tmp/legacy.bin", Size: 1, Chunks: 1, Bitmap: []byte{1},
+		Name: "legacy.txt", MIME: "text/plain",
+	}
+	if err := s.UpsertFile(rec); err != nil {
+		t.Fatalf("insert after migration: %v", err)
+	}
+	got, err := s.GetFile(rec.SenderID, fileID[:])
+	if err != nil || got.PeerID != "" {
+		t.Fatalf("legacy file = %+v err=%v", got, err)
+	}
+	// 单聊记录写入后读取保持一致。
+	rec.PeerID = "0011223344556677"
+	if err := s.UpsertFile(rec); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.GetFile(rec.SenderID, fileID[:])
+	if err != nil || got.PeerID != rec.PeerID {
+		t.Fatalf("peer update = %+v err=%v", got, err)
 	}
 }

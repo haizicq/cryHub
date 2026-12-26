@@ -1,9 +1,11 @@
 <script setup lang="ts">
 /** 破坏性二次确认（docs/06 §5 ConfirmDialog）：aria-modal + Esc 关闭 + 焦点归还由父级处理。 */
 import { TriangleAlert } from 'lucide-vue-next';
-import { nextTick, ref, watch } from 'vue';
+import { ref } from 'vue';
 
+import { t } from '@/i18n';
 import type { ConfirmRequest } from '@/state/session';
+import { useDialogFocus } from '@/utils/dialog';
 
 const props = defineProps<{ request: ConfirmRequest | null }>();
 
@@ -13,25 +15,20 @@ const emit = defineEmits<{
 }>();
 
 const cancelButton = ref<HTMLButtonElement | null>(null);
-
-watch(
-  () => props.request,
-  async (request) => {
-    if (!request) return;
-    await nextTick();
-    cancelButton.value?.focus();
-  },
-);
+const dialog = ref<HTMLElement | null>(null);
+const { onTab } = useDialogFocus(() => props.request !== null, dialog, cancelButton);
 </script>
 
 <template>
   <div v-if="request" class="overlay" @click.self="emit('cancel')">
     <div
+      ref="dialog"
       class="dialog"
       role="dialog"
       aria-modal="true"
       aria-labelledby="confirm-title"
       aria-describedby="confirm-body"
+      @keydown.tab="onTab"
       @keydown.esc.prevent="emit('cancel')"
     >
       <div class="head">
@@ -42,7 +39,7 @@ watch(
       <p id="confirm-body" class="body">{{ request.body }}</p>
 
       <div class="actions">
-        <button ref="cancelButton" type="button" class="btn" @click="emit('cancel')">取消</button>
+        <button ref="cancelButton" type="button" class="btn" @click="emit('cancel')">{{ t('取消') }}</button>
         <button
           type="button"
           class="btn primary"
@@ -132,11 +129,11 @@ watch(
 
 .btn.primary {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
 }
 
 .btn.primary.danger {
   background: var(--danger);
-  color: #14181f;
+  color: var(--on-danger);
 }
 </style>
