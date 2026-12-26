@@ -1,6 +1,6 @@
-# CryHub
+# 归墟 / CryHub
 
-中继不掌握任何秘密的团队加密消息与文件传输工具。设计文档见 [docs/](docs/README.md)。
+中继不掌握任何秘密的团队加密消息与文件传输工具。中文产品名为“归墟”，英文产品名为“CryHub”。设计文档见 [docs/](docs/README.md)。
 
 本仓库包含两个独立产品：
 
@@ -51,3 +51,41 @@ npm run build
 ## 当前状态
 
 实现进行中；以 `docs/verification-report.md` 的验收结论为准。
+
+## 版本更新配置（Gitee 多环境：Android / Windows / macOS Intel / macOS Apple Silicon）
+
+客户端通过 Gitee Releases 检查更新（每次启动自动检查一次，设置 → 关于可手动检查并下载安装）。
+四个环境各自独立配置 Gitee 仓库与只读令牌，运行时自动按当前平台/芯片选择；同一个仓库也可配置给多个环境，推荐按环境拆分仓库。
+
+### 1）移动端 Android（独立一套）
+- 配置文件：`app/src/config/update.ts` → `UPDATE_CONFIG.android.repo` / `UPDATE_CONFIG.android.token`（支持 `owner/repo` 或 `https://gitee.com/owner/repo`）。
+- 构建环境变量覆盖（优先级高于文件）：`VITE_CRYHUB_UPDATE_ANDROID_REPO` / `VITE_CRYHUB_UPDATE_ANDROID_TOKEN`（兼容旧变量 `VITE_CRYHUB_UPDATE_REPO` / `VITE_CRYHUB_UPDATE_TOKEN`）。
+- 构建示例：`cd app` 后设置上述环境变量再执行 `npm run build:apk`。
+- Gitee Release 附件：`.apk`（优先选择文件名含 `cryhub` 的包，例如 `CryHub-Mobile-0.1.1.apk`）。
+
+### 2）PC 端（Windows / macOS Intel / macOS Apple Silicon）
+- 配置文件：`client/internal/service/update_config.go`：
+  - Windows（amd64）：`UpdateWindowsRepo` / `UpdateWindowsToken`（旧 `UpdateGiteeRepo` / `UpdateGiteeToken` 作为 Windows 兼容回退）
+  - macOS Intel（x86_64/amd64）：`UpdateMacIntelRepo` / `UpdateMacIntelToken`
+  - macOS Apple Silicon（arm64 / M 系列）：`UpdateMacARMRepo` / `UpdateMacARMToken`
+- 也可构建时用 `-ldflags` 分别注入（示例）：
+
+```bash
+# Windows
+go build -ldflags "-X cryhub/client/internal/service.UpdateWindowsRepo=owner/win-repo -X cryhub/client/internal/service.UpdateWindowsToken=xxx" ...
+# macOS Intel
+GOOS=darwin GOARCH=amd64 go build -ldflags "-X cryhub/client/internal/service.UpdateMacIntelRepo=owner/mac-intel-repo -X cryhub/client/internal/service.UpdateMacIntelToken=xxx" ...
+# macOS Apple Silicon
+GOOS=darwin GOARCH=arm64 go build -ldflags "-X cryhub/client/internal/service.UpdateMacARMRepo=owner/mac-arm-repo -X cryhub/client/internal/service.UpdateMacARMToken=xxx" ...
+```
+
+- 运行时按 `runtime.GOOS/runtime.GOARCH` 自动选择对应仓库与令牌：
+  - Windows：下载 `.exe` 安装包（优先含 `Setup`）并静默安装/沿用原安装目录升级；
+  - macOS Intel：从 Intel 仓库/附件选择 `.dmg` > `.pkg` > `.zip`（排除 arm64/aarch64/apple 等 ARM 包名；优先含 `x64/amd64/x86_64/intel`）；
+  - macOS Apple Silicon：从 ARM 仓库/附件选择 `.dmg` > `.pkg` > `.zip`（排除 x64/intel 包名；优先含 `arm64/aarch64/apple-silicon`）；
+  - macOS 下载完成后用系统 `open` 打开安装介质。
+- Gitee Release Tag 使用版本号（如 `v0.1.1`）；附件命名示例：`CryHub-Setup-0.1.1.exe`、`CryHub-0.1.1-macos-x64.dmg`、`CryHub-0.1.1-macos-arm64.dmg`。若每个芯片用独立仓库，附件可用通用名如 `CryHub-0.1.1.dmg`（仍会排除明显属于另一架构的包名）。
+
+### 3）Gitee 令牌与发行版约定
+- 令牌在 Gitee「设置 → 私人令牌」生成，具备仓库只读权限即可；公开仓库可留空。令牌只在后端/构建期使用，不会下发到前端、不会写日志。
+- 先在 Gitee 仓库创建「发行版（Release）」，Tag 写版本号并上传对应平台附件；未找到正式版本/附件缺失会提示明确错误。
