@@ -1,0 +1,142 @@
+syntax = "proto3";
+
+package cryhub.v1;
+
+option go_package = "cryhub/shared/wire/gen;wirepb";
+
+// Relay 只转发密文：单条双向流承载注册、在线状态、消息、文件块、轮换与心跳。
+service Relay {
+  rpc Session(stream ClientFrame) returns (stream ServerFrame);
+}
+
+message ClientFrame {
+  uint32 seq = 1;
+  oneof body {
+    HelloRequest hello_request = 9;
+    Hello hello = 10;
+    Data data = 11;
+    Ack ack = 12;
+    Ping ping = 13;
+    Leave leave = 14;
+    // 主动拉取当前在线成员列表（客户端每几秒轮询一次；服务端不持久化）。
+    RosterRequest roster_request = 15;
+  }
+}
+
+// 第一步：只声明意图，不提交任何凭证。
+message HelloRequest {
+  string channel_id = 1;
+  uint32 proto_version = 2;
+  uint64 capabilities = 3;
+}
+
+message Hello {
+  string channel_id = 1;
+  bytes member_id = 2;
+  bytes device_id = 3;
+  bytes ed25519_pub = 4;
+  bytes x25519_pub = 5;
+  bytes join_verifier = 6;
+  int64 ts = 7;
+  uint32 proto_version = 8;
+  string client_version = 9;
+  uint64 capabilities = 10;
+  bytes nonce_echo = 11;
+  bytes proof = 12;
+  bytes sig = 13;
+  string terminal_type = 14; // 终端类型：desktop | mobile（展示用元数据，不参与签名）
+  // 终端昵称（展示用元数据，不参与签名；缺省为空）。
+  string nickname = 15;
+}
+
+message Data {
+  string channel_id = 1;
+  bytes sender_id = 2;
+  bytes msg_id = 3;
+  uint32 key_id = 4;
+  uint32 kind = 5;       // 业务类型：1..12；12=DIRECT_TEXT（单聊文本）
+  int64 ts = 6;
+  bytes ciphertext = 7;
+  bytes sig = 8;
+  bytes target_id = 9;   // 定向单播目标 memberID（8B）；白名单 kind={5,6,8,9,12}；12 必填且不得等于 sender_id
+}
+
+message Ack {
+  bytes msg_id = 1;
+  uint32 status = 2;
+  string detail = 3;
+}
+
+message Ping {
+  int64 ts = 1;
+}
+
+message Leave {
+  uint32 reason = 1;
+}
+
+// RosterRequest 只声明“请给我当前在线的成员列表”，不带任何凭证。
+// 服务端按本连接已准入的 channel 返回 Roster。
+message RosterRequest {}
+
+// Roster 是某信道当前的在线成员快照（仅内存，连接断开即消失）。
+message Roster {
+  repeated RosterMember roster = 1;
+  int64 server_time = 2;
+}
+
+message ServerFrame {
+  uint32 seq = 1;
+  oneof body {
+    Challenge challenge = 9;
+    Joined joined = 10;
+    Presence presence = 11;
+    Data data = 12;
+    Ack ack = 13;
+    Pong pong = 14;
+    Error error = 15;
+    Roster roster = 16;
+  }
+}
+
+message Challenge {
+  bytes nonce = 1;
+  int64 expires_at = 2;
+}
+
+message Joined {
+  string channel_id = 1;
+  bytes self_member_id = 2;
+  repeated RosterMember roster = 3;
+  bool channel_created = 4;
+  int64 server_time = 5;
+  uint32 max_frame_bytes = 6;
+  uint64 capabilities = 7;
+}
+
+message RosterMember {
+  bytes member_id = 1;
+  bytes ed25519_pub = 2;
+  bytes x25519_pub = 3;
+  uint32 status = 4;
+  int64 joined_at = 5;
+  string terminal_type = 6; // 终端类型：desktop | mobile
+  // 成员昵称（终端在 Hello 中上报，缺省为空）。
+  string display_name = 7;
+}
+
+message Presence {
+  bytes member_id = 1;
+  uint32 status = 2;
+  int64 ts = 3;
+}
+
+message Pong {
+  int64 ts = 1;
+}
+
+message Error {
+  uint32 code = 1;
+  string message = 2;
+  uint32 retry_after_ms = 3;
+}

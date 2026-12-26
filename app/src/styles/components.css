@@ -1,0 +1,636 @@
+/* 通用组件样式：导航、弹层、Toast、分段、空态、动作面板 */
+
+/* ---- 顶栏 ---- */
+.app-nav {
+  position: relative;
+  z-index: var(--z-nav);
+  flex-shrink: 0;
+  padding-top: var(--safe-top);
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.app-nav__inner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--nav-height);
+  padding: 0 8px;
+}
+
+.app-nav__side {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 44px;
+  flex-shrink: 0;
+}
+
+.app-nav__side--right {
+  justify-content: flex-end;
+}
+
+.app-nav__center {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  line-height: 1.25;
+}
+
+.app-nav--left .app-nav__center {
+  align-items: flex-start;
+  padding-left: 4px;
+}
+
+.app-nav__title {
+  font-size: 16px;
+  font-weight: 650;
+  color: var(--text-primary);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-nav__subtitle {
+  font-size: 11px;
+  color: var(--text-muted);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- 品牌标识 ---- */
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.brand--center {
+  flex-direction: column;
+  text-align: center;
+  gap: 10px;
+}
+
+.brand__logo {
+  width: 48px;
+  height: 48px;
+  border-radius: 11px;
+  flex-shrink: 0;
+}
+
+.brand--lg .brand__logo {
+  width: 72px;
+  height: 72px;
+  border-radius: 17px;
+}
+
+.brand__name {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--text-primary);
+  line-height: 1.2;
+}
+
+.brand--lg .brand__name {
+  font-size: 26px;
+}
+
+.brand__sub {
+  font-size: 12px;
+  color: var(--text-secondary);
+  letter-spacing: 0.04em;
+}
+
+/* ---- 空态 ---- */
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 40px 24px;
+  text-align: center;
+}
+
+.empty-state__icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 64px;
+  height: 64px;
+  border-radius: 20px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  margin-bottom: 4px;
+}
+
+.empty-state--danger .empty-state__icon {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.empty-state__title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.empty-state__desc {
+  font-size: var(--fs-compact);
+  color: var(--text-muted);
+  line-height: 1.55;
+  max-width: 280px;
+}
+
+.empty-state__action {
+  margin-top: 8px;
+}
+
+/* ---- 弹层 ---- */
+.modal-root {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-left: var(--safe-left);
+  padding-right: var(--safe-right);
+}
+
+.modal-root--center {
+  align-items: center;
+  padding: 24px 20px calc(24px + var(--safe-bottom));
+}
+
+.modal-mask {
+  position: absolute;
+  inset: 0;
+  background: var(--overlay);
+  animation: ch-fade-in 0.18s ease both;
+}
+
+.modal-panel {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 560px;
+  max-height: 88vh;
+  background: var(--surface-card-strong);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-panel);
+  animation: ch-slide-up 0.22s var(--ease-out) both;
+}
+
+.modal-panel--bottom {
+  border-radius: var(--radius-sheet) var(--radius-sheet) 0 0;
+  padding-bottom: var(--safe-bottom);
+}
+
+.modal-panel--center {
+  max-width: 420px;
+  border-radius: var(--radius-card);
+  animation: ch-pop-in 0.2s var(--ease-out) both;
+}
+
+.modal-handle {
+  width: 38px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  margin: 10px auto 2px;
+  flex-shrink: 0;
+}
+
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px 6px;
+  flex-shrink: 0;
+}
+
+.modal-title {
+  font-size: 17px;
+  font-weight: 650;
+  color: var(--text-primary);
+}
+
+.modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 68vh;
+  padding: 4px 16px 14px;
+}
+
+.modal-panel--center .modal-body {
+  max-height: 60vh;
+  padding: 12px 20px 16px;
+}
+
+.modal-body--flush {
+  padding-left: 0;
+  padding-right: 0;
+}
+
+.modal-foot {
+  flex-shrink: 0;
+  display: flex;
+  gap: 10px;
+  padding: 12px 16px 16px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.modal-foot .btn {
+  flex: 1;
+}
+
+/* ---- 确认框 ---- */
+.confirm__message {
+  font-size: 14px;
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+
+.confirm__actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 18px;
+}
+
+.confirm__actions .btn {
+  flex: 1;
+}
+
+/* ---- 动作面板 ---- */
+.action-sheet__group {
+  padding: 4px 12px 8px;
+}
+
+.action-sheet__title {
+  padding: 4px 8px 8px;
+  font-size: var(--fs-compact);
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.action-sheet__item {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 50px;
+  padding: 0 14px;
+  border-radius: 12px;
+  font-size: 16px;
+  color: var(--text-primary);
+}
+
+.action-sheet__item:active {
+  background: var(--hover);
+}
+
+.action-sheet__item--danger {
+  color: var(--danger);
+}
+
+.action-sheet__item--disabled {
+  opacity: 0.4;
+  pointer-events: none;
+}
+
+.action-sheet__cancel {
+  margin: 4px 16px 8px;
+  min-height: 50px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 14px;
+  background: var(--bg-input);
+  color: var(--text-secondary);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.action-sheet__cancel:active {
+  background: var(--active);
+}
+
+/* ---- Toast ---- */
+.toast-host {
+  position: fixed;
+  top: calc(var(--safe-top) + 10px);
+  left: 0;
+  right: 0;
+  z-index: var(--z-toast);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 0 16px;
+  pointer-events: none;
+}
+
+.toast-item {
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: min(420px, 100%);
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-card-strong);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-panel);
+  animation: ch-pop-in 0.2s var(--ease-out) both;
+}
+
+.toast-item__icon {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.toast-item--error .toast-item__icon {
+  color: var(--danger);
+}
+
+.toast-item--success .toast-item__icon {
+  color: var(--success);
+}
+
+.toast-item--info .toast-item__icon {
+  color: var(--accent-text);
+}
+
+.toast-item__text {
+  flex: 1;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.toast-item__close {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  padding: 2px;
+}
+
+/* ---- 分段控件 ---- */
+.segmented {
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: var(--radius-control);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+}
+
+.segmented__item {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.segmented__item--active {
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-soft);
+}
+
+.segmented__item:active {
+  opacity: 0.82;
+}
+
+/* 多项外观选择（如跟随系统 / 浅色 / 深色 / 归墟秘境）使用 2×2 网格，避免窄屏挤压 */
+.segmented--grid {
+  flex-wrap: wrap;
+}
+
+.segmented--grid .segmented__item {
+  flex: 1 1 calc(50% - 2px);
+  min-width: calc(50% - 2px);
+  padding: 0 6px;
+}
+
+/* ---- 底部导航 ---- */
+.tabbar__icon {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tabbar__badge {
+  position: absolute;
+  top: -6px;
+  right: -14px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  font-size: 10px;
+  line-height: 1;
+}
+
+/* ---- 弹层内通用排版 ---- */
+.sheet-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sheet-note {
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.55;
+}
+
+.sheet-section-title {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  margin-top: 4px;
+}
+
+.sheet-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.sheet-actions .btn {
+  flex: 1;
+  min-width: 120px;
+}
+
+.copy-box {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+  word-break: break-all;
+  user-select: text;
+  -webkit-user-select: text;
+  max-height: 132px;
+  overflow: auto;
+}
+
+.option-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.option-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  transition: border-color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
+}
+
+.option-item:active {
+  background: var(--active);
+}
+
+.option-item--active {
+  border-color: var(--accent-text);
+  background: var(--accent-soft);
+}
+
+.option-item--disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.option-item__main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.option-item__title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.option-item__desc {
+  font-size: 12px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.option-item__check {
+  color: var(--accent-text);
+  flex-shrink: 0;
+}
+
+/* ===================== 归墟秘境（data-theme='guixu'）组件皮肤 ===================== */
+/* 顶栏：墨蓝半透明 + 鎏金细边 */
+:root[data-theme='guixu'] .app-nav {
+  background: rgba(7, 21, 34, 0.84);
+  border-bottom: 1px solid rgba(201, 162, 75, 0.26);
+  box-shadow: 0 2px 16px rgba(0, 0, 0, 0.32);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+}
+
+:root[data-theme='guixu'] .app-nav__title {
+  letter-spacing: 0.04em;
+}
+
+/* 空态图标：青金 / 鎏金菱形徽记感 */
+:root[data-theme='guixu'] .empty-state__icon {
+  background: linear-gradient(160deg, rgba(201, 162, 75, 0.2), rgba(47, 127, 181, 0.18));
+  border: 1px solid rgba(230, 198, 126, 0.28);
+  color: var(--accent-text);
+}
+
+/* 弹层：深墨面板 + 鎏金描边与顶部细高光 */
+:root[data-theme='guixu'] .modal-panel {
+  background: var(--surface-card-strong);
+  border-color: rgba(201, 162, 75, 0.28);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(230, 198, 126, 0.1);
+}
+
+:root[data-theme='guixu'] .modal-handle {
+  background: rgba(230, 198, 126, 0.5);
+}
+
+:root[data-theme='guixu'] .toast-item {
+  background: rgba(13, 32, 50, 0.96);
+  border-color: rgba(201, 162, 75, 0.34);
+}
+
+/* 分段控件：墨蓝底 + 鎏金选中态 */
+:root[data-theme='guixu'] .segmented {
+  background: rgba(7, 20, 33, 0.72);
+  border-color: rgba(201, 162, 75, 0.2);
+}
+
+:root[data-theme='guixu'] .segmented__item {
+  color: var(--text-secondary);
+}
+
+:root[data-theme='guixu'] .segmented__item--active {
+  background: linear-gradient(180deg, rgba(201, 162, 75, 0.3), rgba(201, 162, 75, 0.14));
+  color: #f7e9c8;
+  box-shadow: inset 0 0 0 1px rgba(230, 198, 126, 0.5), 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+
+/* 动作面板 / 选项列表：深墨半透明 + 鎏金激活 */
+:root[data-theme='guixu'] .option-item {
+  background: rgba(11, 29, 46, 0.78);
+  border-color: rgba(201, 162, 75, 0.16);
+}
+
+:root[data-theme='guixu'] .option-item--active {
+  border-color: rgba(230, 198, 126, 0.6);
+  background: rgba(201, 162, 75, 0.16);
+}
+
+:root[data-theme='guixu'] .action-sheet__cancel {
+  background: rgba(11, 29, 46, 0.86);
+  border: 1px solid rgba(201, 162, 75, 0.22);
+}
+
+:root[data-theme='guixu'] .modal-foot {
+  border-top-color: rgba(201, 162, 75, 0.2);
+}

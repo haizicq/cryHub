@@ -1,0 +1,362 @@
+/* 全局基础样式：reset + 可访问性 + 公共工具类 */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background:
+    radial-gradient(900px 600px at 8% -8%, var(--ambient-a), transparent 62%),
+    radial-gradient(800px 520px at 100% 4%, var(--ambient-b), transparent 58%),
+    radial-gradient(700px 500px at 55% 110%, var(--ambient-c), transparent 62%),
+    var(--bg-base);
+  background-attachment: fixed;
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+input,
+textarea {
+  background: none;
+  border: 0;
+}
+
+/* 输入控件同样遵循全局 :focus-visible 焦点环（docs/06 §12，不隐藏焦点） */
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+ul,
+ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+  font-size: inherit;
+  font-weight: inherit;
+}
+
+/* 焦点环：2px focus 色，outline-offset 2px（docs/06 §12，禁止 outline:none） */
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: var(--radius-control);
+}
+
+::selection {
+  background: var(--accent-soft);
+}
+
+/* 滚动条：暗色下不抢视线 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--scroll-thumb);
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--border-strong);
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* ---- 公共组件类 ---- */
+
+.icon-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--icon-btn);
+  height: var(--icon-btn);
+  border-radius: var(--radius-control);
+  color: var(--text-secondary);
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
+}
+
+.icon-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.icon-btn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text-primary);
+}
+
+.icon-btn:active:not(:disabled) {
+  background: var(--active);
+}
+
+.icon-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.icon-btn[aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+/* 自绘 tooltip：hover / focus-visible 都显示（docs/06 §12） */
+.tip::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 50%;
+  top: calc(100% + 6px);
+  transform: translateX(-50%) translateY(-2px);
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  font-size: var(--fs-badge);
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
+  z-index: var(--z-panel);
+}
+
+.tip:hover::after,
+.tip:focus-visible::after {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+/* 边缘容器内的 tooltip 朝安全方向展开（docs/06 §12） */
+.rail .tip::after {
+  left: calc(100% + 8px);
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.rail .tip:hover::after,
+.rail .tip:focus-visible::after {
+  transform: translateY(-50%);
+}
+
+.composer .tip::after,
+.channel-list .footer .tip::after {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-size: var(--fs-compact);
+}
+
+.muted {
+  color: var(--text-muted);
+}
+
+.secondary {
+  color: var(--text-secondary);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* 动效（docs/06 §11）：只做位移与透明度，不缩放弹跳 */
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes bubble-in {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes shake-x {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  25% {
+    transform: translateX(-4px);
+  }
+  75% {
+    transform: translateX(4px);
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes ambient-drift {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(16px, -14px, 0);
+  }
+}
+
+@keyframes ambient-drift-slow {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(-22px, 18px, 0);
+  }
+}
+
+/* 全屏遮罩统一轻模糊，避免纯色压暗的生硬感 */
+.overlay {
+  backdrop-filter: blur(10px) saturate(115%);
+}
+
+/* 通用玻璃表面，组件可局部覆盖 */
+.surface {
+  background: var(--surface-1);
+  border: 1px solid var(--surface-border);
+  box-shadow: var(--shadow-soft);
+  backdrop-filter: blur(18px) saturate(120%);
+}
+
+.surface-elevated {
+  background: var(--surface-3);
+  border: 1px solid var(--surface-border);
+  box-shadow: var(--shadow-panel);
+  backdrop-filter: blur(22px) saturate(125%);
+}
+
+/* ---- 归墟秘境皮肤（data-theme='guixu'）：墨蓝底 + 暗纹 + 鎏金边缘光 ---- */
+:root[data-theme='guixu'] body {
+  background:
+    var(--gui-rune),
+    radial-gradient(1000px 640px at 12% -10%, var(--ambient-a), transparent 62%),
+    radial-gradient(900px 560px at 100% 0%, var(--ambient-b), transparent 60%),
+    radial-gradient(820px 560px at 55% 112%, var(--ambient-c), transparent 64%),
+    var(--bg-base);
+  background-attachment: fixed;
+}
+
+:root[data-theme='guixu'] ::selection {
+  background: var(--accent-soft-strong);
+  color: var(--text-primary);
+}
+
+/* 皮肤下的通用玻璃面板：描一线鎏金边缘光，层次更接近秘境遗卷而非聊天工具 */
+:root[data-theme='guixu'] .surface {
+  border-color: var(--surface-border);
+  box-shadow: var(--shadow-soft), inset 0 1px 0 rgba(217, 180, 90, 0.1);
+}
+
+:root[data-theme='guixu'] .surface-elevated {
+  border-color: var(--surface-border);
+  box-shadow: var(--shadow-panel), inset 0 1px 0 rgba(217, 180, 90, 0.12);
+}
+
+.spin {
+  animation: spin 900ms linear infinite;
+}
+
+/* 设置页关闭动效：只保留必要透明度变化（docs/06 §7.5、§11） */
+:root[data-motion='off'] *,
+:root[data-motion='off'] *::before,
+:root[data-motion='off'] *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+
+/* prefers-reduced-motion：降级为无位移的透明度切换 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+    scroll-behavior: auto !important;
+  }
+}

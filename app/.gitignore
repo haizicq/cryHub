@@ -1,0 +1,8 @@
+node_modules/
+dist/
+unpackage/
+*.log
+# 由 scripts/sync-uni-config.mjs 从根 manifest.json / pages.json 生成
+src/manifest.json
+src/pages.json
+.DS_Store

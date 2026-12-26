@@ -1,0 +1,56 @@
+{
+  "pages": [
+    {
+      "path": "pages/launch/index",
+      "style": { "navigationBarTitleText": "归墟" }
+    },
+    {
+      "path": "pages/connect/index",
+      "style": { "navigationBarTitleText": "连接" }
+    },
+    {
+      "path": "pages/chat/index",
+      "style": { "navigationBarTitleText": "会话" }
+    },
+    {
+      "path": "pages/attachments/index",
+      "style": { "navigationBarTitleText": "聊天附件" }
+    },
+    {
+      "path": "pages/forward/index",
+      "style": { "navigationBarTitleText": "转发" }
+    },
+    {
+      "path": "pages/search/index",
+      "style": { "navigationBarTitleText": "搜索" }
+    },
+    {
+      "path": "pages/personal/index",
+      "style": { "navigationBarTitleText": "个人文件" }
+    },
+    {
+      "path": "pages/preview/index",
+      "style": { "navigationBarTitleText": "在线预览" }
+    },
+    {
+      "path": "pages/settings/index",
+      "style": { "navigationBarTitleText": "设置" }
+    }
+  ],
+  "globalStyle": {
+    "navigationStyle": "custom",
+    "navigationBarTextStyle": "white",
+    "navigationBarTitleText": "归墟",
+    "navigationBarBackgroundColor": "#0f1013",
+    "backgroundColor": "#0f1013",
+    "app-plus": {
+      "background": "#0f1013"
+    }
+  },
+  "condition": {
+    "current": 0,
+    "list": [
+      { "name": "启动", "path": "pages/launch/index", "query": "" }
+    ]
+  }
+}

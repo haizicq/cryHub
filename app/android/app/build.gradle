@@ -1,0 +1,68 @@
+plugins {
+    id 'com.android.application'
+}
+
+def propFile = rootProject.file('gradle.properties')
+def props = new Properties()
+if (propFile.exists()) {
+    propFile.withInputStream { props.load(it) }
+}
+
+// 版本号与 app/manifest.json 保持一致，可由构建脚本 -PcryhubVersionName / -PcryhubVersionCode 覆盖
+def appVersionName = project.findProperty('cryhubVersionName') ?: '0.1.0'
+def appVersionCode = (project.findProperty('cryhubVersionCode') ?: '100').toString().toInteger()
+
+android {
+    namespace 'com.cryhub.mobile'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.cryhub.mobile'
+        minSdk 24
+        targetSdk 34
+        versionCode appVersionCode
+        versionName appVersionName
+    }
+
+    signingConfigs {
+        release {
+            storeFile rootProject.file(props.getProperty('CRYHUB_STORE_FILE', 'signing/cryhub-mobile.p12'))
+            storePassword props.getProperty('CRYHUB_STORE_PASSWORD', 'cryhub-mobile-2026')
+            keyAlias props.getProperty('CRYHUB_KEY_ALIAS', 'cryhub')
+            keyPassword props.getProperty('CRYHUB_KEY_PASSWORD', 'cryhub-mobile-2026')
+            enableV1Signing true
+            enableV2Signing true
+            enableV3Signing true
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            shrinkResources false
+            signingConfig signingConfigs.release
+        }
+        debug {
+            signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    aaptOptions {
+        // 已压缩的媒体/字体不再重复压缩
+        noCompress 'png', 'jpg', 'jpeg', 'gif', 'webp', 'woff', 'woff2'
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}
+
+dependencies {
+    // 仅使用 Android SDK 内置 WebView API，无第三方依赖。
+}
