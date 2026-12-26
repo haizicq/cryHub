@@ -1,0 +1,16 @@
+R_DEF: Internal format may change without notice
+local
+color cryhub_bg
+drawable ic_stat_cryhub
+drawable splash_transparent
+mipmap ic_launcher
+raw notify_ascend
+raw notify_bell
+raw notify_chime
+raw notify_ding
+raw notify_marimba
+raw notify_pop
+raw notify_soft
+raw notify_spark
+string app_name
+style AppTheme

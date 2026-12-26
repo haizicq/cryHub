@@ -1,0 +1,1 @@
+function e(e){const t=e??{},a=void 0!==t.detail?.value?t.detail.value:t.target?.value;return null==a?"":"string"==typeof a?a:String(a)}function t(e){const t=e??{};return void 0!==t.detail?.value?!!t.detail.value:!!t.target?.checked}export{e as a,t as e};

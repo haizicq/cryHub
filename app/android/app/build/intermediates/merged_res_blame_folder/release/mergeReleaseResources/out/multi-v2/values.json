@@ -1,0 +1,55 @@
+{
+    "logs": [
+        {
+            "outputFile": "com.cryhub.mobile.app-mergeReleaseResources-2:/values/values.xml",
+            "map": [
+                {
+                    "source": "D:\\mkwork\\aiwork\\cryHub\\app\\android\\app\\src\\main\\res\\values\\styles.xml",
+                    "from": {
+                        "startLines": "2",
+                        "startColumns": "4",
+                        "startOffsets": "55",
+                        "endLines": "8",
+                        "endColumns": "12",
+                        "endOffsets": "484"
+                    },
+                    "to": {
+                        "startLines": "4",
+                        "startColumns": "4",
+                        "startOffsets": "139",
+                        "endLines": "10",
+                        "endColumns": "12",
+                        "endOffsets": "568"
+                    }
+                },
+                {
+                    "source": "D:\\mkwork\\aiwork\\cryHub\\app\\android\\app\\src\\main\\res\\values\\colors.xml",
+                    "from": {
+                        "startLines": "2",
+                        "startColumns": "4",
+                        "startOffsets": "55",
+                        "endColumns": "43",
+                        "endOffsets": "94"
+                    }
+                },
+                {
+                    "source": "D:\\mkwork\\aiwork\\cryHub\\app\\android\\app\\src\\main\\res\\values\\strings.xml",
+                    "from": {
+                        "startLines": "2",
+                        "startColumns": "4",
+                        "startOffsets": "55",
+                        "endColumns": "39",
+                        "endOffsets": "90"
+                    },
+                    "to": {
+                        "startLines": "3",
+                        "startColumns": "4",
+                        "startOffsets": "99",
+                        "endColumns": "39",
+                        "endOffsets": "134"
+                    }
+                }
+            ]
+        }
+    ]
+}

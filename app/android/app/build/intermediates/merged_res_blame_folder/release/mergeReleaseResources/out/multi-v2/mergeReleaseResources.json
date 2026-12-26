@@ -1,0 +1,79 @@
+{
+    "logs": [
+        {
+            "outputFile": "C:\\Users\\Lenovo\\.gradle\\daemon\\8.7\\com.cryhub.mobile.app-release-4:\\values_values.arsc.flat",
+            "map": [
+                {
+                    "source": "D:\\mkwork\\aiwork\\cryHub\\app\\android\\app\\src\\main\\res\\values\\styles.xml",
+                    "from": {
+                        "startLines": "2",
+                        "startColumns": "4",
+                        "startOffsets": "55",
+                        "endLines": "8",
+                        "endColumns": "12",
+                        "endOffsets": "484"
+                    },
+                    "to": {
+                        "startLines": "4",
+                        "startColumns": "4",
+                        "startOffsets": "139",
+                        "endLines": "10",
+                        "endColumns": "12",
+                        "endOffsets": "568"
+                    }
+                },
+                {
+                    "source": "D:\\mkwork\\aiwork\\cryHub\\app\\android\\app\\src\\main\\res\\values\\colors.xml",
+                    "from": {
+                        "startLines": "2",
+                        "startColumns": "4",
+                        "startOffsets": "55",
+                        "endColumns": "43",
+                        "endOffsets": "94"
+                    }
+                },
+                {
+                    "source": "D:\\mkwork\\aiwork\\cryHub\\app\\android\\app\\src\\main\\res\\values\\strings.xml",
+                    "from": {
+                        "startLines": "2",
+                        "startColumns": "4",
+                        "startOffsets": "55",
+                        "endColumns": "39",
+                        "endOffsets": "90"
+                    },
+                    "to": {
+                        "startLines": "3",
+                        "startColumns": "4",
+                        "startOffsets": "99",
+                        "endColumns": "39",
+                        "endOffsets": "134"
+                    }
+                }
+            ]
+        },
+        {
+            "outputFile": "com.cryhub.mobile.app-release-4:/values-v31_values-v31.arsc.flat",
+            "map": [
+                {
+                    "source": "D:\\mkwork\\aiwork\\cryHub\\app\\android\\app\\src\\main\\res\\values-v31\\styles.xml",
+                    "from": {
+                        "startLines": "3",
+                        "startColumns": "4",
+                        "startOffsets": "125",
+                        "endLines": "11",
+                        "endColumns": "12",
+                        "endOffsets": "732"
+                    },
+                    "to": {
+                        "startLines": "2",
+                        "startColumns": "4",
+                        "startOffsets": "55",
+                        "endLines": "10",
+                        "endColumns": "12",
+                        "endOffsets": "662"
+                    }
+                }
+            ]
+        }
+    ]
+}

@@ -1,0 +1,7 @@
+{
+  "listen_addr": "127.0.0.1:19444",
+  "health_addr": "127.0.0.1:19091",
+  "dev_insecure": false,
+  "tls_cert_file": "../dev-certs/server.pem",
+  "tls_key_file": "../dev-certs/server-key.pem"
+}

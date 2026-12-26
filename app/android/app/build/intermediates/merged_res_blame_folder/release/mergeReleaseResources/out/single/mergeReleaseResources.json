@@ -1,0 +1,62 @@
+[
+    {
+        "merged": "C:\\Users\\Lenovo\\.gradle\\daemon\\8.7\\com.cryhub.mobile.app-release-4:\\raw_notify_soft.wav.flat",
+        "source": "C:\\Users\\Lenovo\\.gradle\\daemon\\8.7\\com.cryhub.mobile.app-main-5:\\raw\\notify_soft.wav"
+    },
+    {
+        "merged": "C:\\Users\\Lenovo\\.gradle\\daemon\\8.7\\com.cryhub.mobile.app-release-4:\\raw_notify_spark.wav.flat",
+        "source": "C:\\Users\\Lenovo\\.gradle\\daemon\\8.7\\com.cryhub.mobile.app-main-5:\\raw\\notify_spark.wav"
+    },
+    {
+        "merged": "C:\\Users\\Lenovo\\.gradle\\daemon\\8.7\\com.cryhub.mobile.app-release-4:\\raw_notify_ascend.wav.flat",
+        "source": "C:\\Users\\Lenovo\\.gradle\\daemon\\8.7\\com.cryhub.mobile.app-main-5:\\raw\\notify_ascend.wav"
+    },
+    {
+        "merged": "C:\\Users\\Lenovo\\.gradle\\daemon\\8.7\\com.cryhub.mobile.app-release-4:\\mipmap-mdpi_ic_launcher.png.flat",
+        "source": "C:\\Users\\Lenovo\\.gradle\\daemon\\8.7\\com.cryhub.mobile.app-main-5:\\mipmap-mdpi\\ic_launcher.png"
+    },
+    {
+        "merged": "C:\\Users\\Lenovo\\.gradle\\daemon\\8.7\\com.cryhub.mobile.app-release-4:\\raw_notify_marimba.wav.flat",
+        "source": "C:\\Users\\Lenovo\\.gradle\\daemon\\8.7\\com.cryhub.mobile.app-main-5:\\raw\\notify_marimba.wav"
+    },
+    {
+        "merged": "C:\\Users\\Lenovo\\.gradle\\daemon\\8.7\\com.cryhub.mobile.app-release-4:\\raw_notify_chime.wav.flat",
+        "source": "C:\\Users\\Lenovo\\.gradle\\daemon\\8.7\\com.cryhub.mobile.app-main-5:\\raw\\notify_chime.wav"
+    },
+    {
+        "merged": "C:\\Users\\Lenovo\\.gradle\\daemon\\8.7\\com.cryhub.mobile.app-release-4:\\raw_notify_ding.wav.flat",
+        "source": "C:\\Users\\Lenovo\\.gradle\\daemon\\8.7\\com.cryhub.mobile.app-main-5:\\raw\\notify_ding.wav"
+    },
+    {
+        "merged": "com.cryhub.mobile.app-release-4:/drawable_splash_transparent.xml.flat",
+        "source": "com.cryhub.mobile.app-main-5:/drawable/splash_transparent.xml"
+    },
+    {
+        "merged": "C:\\Users\\Lenovo\\.gradle\\daemon\\8.7\\com.cryhub.mobile.app-release-4:\\raw_notify_pop.wav.flat",
+        "source": "C:\\Users\\Lenovo\\.gradle\\daemon\\8.7\\com.cryhub.mobile.app-main-5:\\raw\\notify_pop.wav"
+    },
+    {
+        "merged": "C:\\Users\\Lenovo\\.gradle\\daemon\\8.7\\com.cryhub.mobile.app-release-4:\\raw_notify_bell.wav.flat",
+        "source": "C:\\Users\\Lenovo\\.gradle\\daemon\\8.7\\com.cryhub.mobile.app-main-5:\\raw\\notify_bell.wav"
+    },
+    {
+        "merged": "C:\\Users\\Lenovo\\.gradle\\daemon\\8.7\\com.cryhub.mobile.app-release-4:\\mipmap-xhdpi_ic_launcher.png.flat",
+        "source": "C:\\Users\\Lenovo\\.gradle\\daemon\\8.7\\com.cryhub.mobile.app-main-5:\\mipmap-xhdpi\\ic_launcher.png"
+    },
+    {
+        "merged": "C:\\Users\\Lenovo\\.gradle\\daemon\\8.7\\com.cryhub.mobile.app-release-4:\\mipmap-hdpi_ic_launcher.png.flat",
+        "source": "C:\\Users\\Lenovo\\.gradle\\daemon\\8.7\\com.cryhub.mobile.app-main-5:\\mipmap-hdpi\\ic_launcher.png"
+    },
+    {
+        "merged": "C:\\Users\\Lenovo\\.gradle\\daemon\\8.7\\com.cryhub.mobile.app-release-4:\\drawable_ic_stat_cryhub.xml.flat",
+        "source": "C:\\Users\\Lenovo\\.gradle\\daemon\\8.7\\com.cryhub.mobile.app-main-5:\\drawable\\ic_stat_cryhub.xml"
+    },
+    {
+        "merged": "C:\\Users\\Lenovo\\.gradle\\daemon\\8.7\\com.cryhub.mobile.app-release-4:\\mipmap-xxxhdpi_ic_launcher.png.flat",
+        "source": "C:\\Users\\Lenovo\\.gradle\\daemon\\8.7\\com.cryhub.mobile.app-main-5:\\mipmap-xxxhdpi\\ic_launcher.png"
+    },
+    {
+        "merged": "C:\\Users\\Lenovo\\.gradle\\daemon\\8.7\\com.cryhub.mobile.app-release-4:\\mipmap-xxhdpi_ic_launcher.png.flat",
+        "source": "C:\\Users\\Lenovo\\.gradle\\daemon\\8.7\\com.cryhub.mobile.app-main-5:\\mipmap-xxhdpi\\ic_launcher.png"
+    }
+]

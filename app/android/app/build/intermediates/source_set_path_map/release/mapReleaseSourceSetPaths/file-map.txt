@@ -1,0 +1,7 @@
+com.cryhub.mobile.app-pngs-0 D:\mkwork\aiwork\cryHub\app\android\app\build\generated\res\pngs\release
+com.cryhub.mobile.app-resValues-1 D:\mkwork\aiwork\cryHub\app\android\app\build\generated\res\resValues\release
+com.cryhub.mobile.app-packageReleaseResources-2 D:\mkwork\aiwork\cryHub\app\android\app\build\intermediates\incremental\release\packageReleaseResources\merged.dir
+com.cryhub.mobile.app-packageReleaseResources-3 D:\mkwork\aiwork\cryHub\app\android\app\build\intermediates\incremental\release\packageReleaseResources\stripped.dir
+com.cryhub.mobile.app-release-4 D:\mkwork\aiwork\cryHub\app\android\app\build\intermediates\merged_res\release\mergeReleaseResources
+com.cryhub.mobile.app-main-5 D:\mkwork\aiwork\cryHub\app\android\app\src\main\res
+com.cryhub.mobile.app-release-6 D:\mkwork\aiwork\cryHub\app\android\app\src\release\res

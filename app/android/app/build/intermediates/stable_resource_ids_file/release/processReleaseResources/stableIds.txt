@@ -1,0 +1,14 @@
+com.cryhub.mobile:raw/notify_soft = 0x7f040006
+com.cryhub.mobile:drawable/splash_transparent = 0x7f020001
+com.cryhub.mobile:raw/notify_bell = 0x7f040001
+com.cryhub.mobile:raw/notify_pop = 0x7f040005
+com.cryhub.mobile:raw/notify_chime = 0x7f040002
+com.cryhub.mobile:raw/notify_spark = 0x7f040007
+com.cryhub.mobile:raw/notify_ding = 0x7f040003
+com.cryhub.mobile:drawable/ic_stat_cryhub = 0x7f020000
+com.cryhub.mobile:style/AppTheme = 0x7f060000
+com.cryhub.mobile:raw/notify_ascend = 0x7f040000
+com.cryhub.mobile:raw/notify_marimba = 0x7f040004
+com.cryhub.mobile:mipmap/ic_launcher = 0x7f030000
+com.cryhub.mobile:string/app_name = 0x7f050000
+com.cryhub.mobile:color/cryhub_bg = 0x7f010000

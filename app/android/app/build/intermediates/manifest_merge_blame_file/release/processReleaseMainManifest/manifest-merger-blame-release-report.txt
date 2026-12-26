@@ -1,0 +1,143 @@
+1<?xml version="1.0" encoding="utf-8"?>
+2<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+3    package="com.cryhub.mobile"
+4    android:versionCode="100"
+5    android:versionName="0.1.0" >
+6
+7    <uses-sdk
+8        android:minSdkVersion="24"
+9        android:targetSdkVersion="34" />
+10
+11    <uses-permission android:name="android.permission.INTERNET" />
+11-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:4:5-67
+11-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:4:22-64
+12    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+12-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:5:5-79
+12-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:5:22-76
+13    <uses-permission
+13-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:6:5-8:38
+14        android:name="android.permission.READ_EXTERNAL_STORAGE"
+14-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:7:9-64
+15        android:maxSdkVersion="32" />
+15-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:8:9-35
+16    <uses-permission
+16-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:9:5-11:38
+17        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+17-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:10:9-65
+18        android:maxSdkVersion="28" />
+18-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:11:9-35
+19    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+19-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:12:5-76
+19-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:12:22-73
+20    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+20-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:13:5-77
+20-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:13:22-74
+21    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+21-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:14:5-83
+21-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:14:22-80
+22    <!-- 前台常驻服务（Android 14+ 需声明服务类型对应权限）与后台保活 WakeLock -->
+23    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+23-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:16:5-77
+23-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:16:22-74
+24    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+24-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:17:5-87
+24-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:17:22-84
+25    <uses-permission android:name="android.permission.WAKE_LOCK" />
+25-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:18:5-68
+25-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:18:22-65
+26    <!-- 厂商桌面角标 best-effort（非必需，缺失时静默失败） -->
+27    <uses-permission android:name="com.sec.android.provider.badge.permission.READ" />
+27-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:20:5-86
+27-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:20:22-83
+28    <uses-permission android:name="com.sec.android.provider.badge.permission.WRITE" />
+28-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:21:5-87
+28-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:21:22-84
+29    <uses-permission android:name="com.huawei.android.launcher.permission.CHANGE_BADGE" />
+29-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:22:5-91
+29-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:22:22-88
+30    <uses-permission android:name="com.hihonor.android.launcher.permission.CHANGE_BADGE" />
+30-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:23:5-92
+30-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:23:22-89
+31    <uses-permission android:name="com.oppo.launcher.permission.READ_SETTINGS" />
+31-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:24:5-82
+31-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:24:22-79
+32    <uses-permission android:name="com.oppo.launcher.permission.WRITE_SETTINGS" />
+32-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:25:5-83
+32-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:25:22-80
+33    <uses-permission android:name="com.miui.home.launcher.permission.UPDATE_BADGE" />
+33-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:26:5-86
+33-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:26:22-83
+34    <uses-permission android:name="com.android.launcher.permission.CHANGE_BADGE" />
+34-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:27:5-84
+34-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:27:22-81
+35    <uses-permission android:name="com.vivo.hybrid.permission.UPDATE_BADGE" />
+35-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:28:5-79
+35-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:28:22-76
+36    <uses-permission android:name="com.sonyericsson.home.permission.BROADCAST_BADGE" />
+36-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:29:5-88
+36-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:29:22-85
+37    <uses-permission android:name="com.sonymobile.home.permission.PROVIDER_INSERT_BADGE" />
+37-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:30:5-92
+37-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:30:22-89
+38    <uses-permission android:name="com.htc.launcher.permission.UPDATE_SHORTCUT" />
+38-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:31:5-83
+38-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:31:22-80
+39    <uses-permission android:name="com.anddoes.launcher.permission.UPDATE_COUNT" />
+39-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:32:5-84
+39-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:32:22-81
+40    <uses-permission android:name="com.majeur.launcher.permission.UPDATE_BADGE" />
+40-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:33:5-83
+40-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:33:22-80
+41
+42    <application
+42-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:35:5-60:19
+43        android:allowBackup="false"
+43-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:36:9-36
+44        android:extractNativeLibs="false"
+45        android:icon="@mipmap/ic_launcher"
+45-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:37:9-43
+46        android:label="@string/app_name"
+46-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:38:9-41
+47        android:supportsRtl="true"
+47-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:39:9-35
+48        android:theme="@style/AppTheme"
+48-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:40:9-40
+49        android:usesCleartextTraffic="true" >
+49-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:41:9-44
+50        <activity
+50-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:43:9-53:20
+51            android:name="com.cryhub.mobile.MainActivity"
+51-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:44:13-41
+52            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|uiMode"
+52-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:45:13-122
+53            android:exported="true"
+53-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:46:13-36
+54            android:launchMode="singleTask"
+54-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:47:13-44
+55            android:windowSoftInputMode="adjustResize" >
+55-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:48:13-55
+56            <intent-filter>
+56-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:49:13-52:29
+57                <action android:name="android.intent.action.MAIN" />
+57-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:50:17-69
+57-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:50:25-66
+58
+59                <category android:name="android.intent.category.LAUNCHER" />
+59-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:51:17-77
+59-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:51:27-74
+60            </intent-filter>
+61        </activity>
+62
+63        <service
+63-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:55:9-59:56
+64            android:name="com.cryhub.mobile.KeepAliveService"
+64-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:56:13-45
+65            android:enabled="true"
+65-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:57:13-35
+66            android:exported="false"
+66-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:58:13-37
+67            android:foregroundServiceType="dataSync" />
+67-->D:\mkwork\aiwork\cryHub\app\android\app\src\main\AndroidManifest.xml:59:13-53
+68    </application>
+69
+70</manifest>
